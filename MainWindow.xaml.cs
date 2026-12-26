@@ -21,9 +21,6 @@ namespace PowerSettingsExplorer
         // 当前选中的设置项（用于详情展示与修改）
         private PowerSetting? _currentSetting;
 
-        // 抑制滑块与文本框之间双向同步时的事件递归
-        private bool _suppressEvents;
-
         /// <summary>用于取消过期的详情加载（快速切换选中时）。</summary>
         private int _detailLoadVersion;
 
@@ -288,7 +285,7 @@ namespace PowerSettingsExplorer
 
                 _activeSchemeGuid = result.SchemeGuid;
                 ActiveSchemeText.Text = $"当前活动方案：{result.SchemeName}";
-                GroupsList.ItemsSource = result.SubGroups;
+                GroupsList.ItemsSource = result.Rows;
             }
             catch (Exception ex)
             {
@@ -358,6 +355,19 @@ namespace PowerSettingsExplorer
         }
 
         /// <summary>
+        /// 列表选中变化事件：选中某个设置项行（键盘上下键或鼠标皆可）时加载其详情。
+        /// 分组标题行不可选，键盘会自动跳过；切方案清空列表时 SelectedItem 为空则忽略。
+        /// </summary>
+        private void GroupsList_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (GroupsList.SelectedItem is SettingRow row
+                && row.IsSetting && row.Setting != null)
+            {
+                _ = SelectSettingAsync(row.Setting);
+            }
+        }
+
+        /// <summary>
         /// 重置详情面板，清空当前选中的设置项并恢复空状态显示。
         /// </summary>
         private void ResetDetailPanel()
@@ -383,7 +393,8 @@ namespace PowerSettingsExplorer
         // 后台线程：枚举子组/设置
 
         /// <summary>
-        /// 在后台线程中枚举指定方案下的所有子组与设置项，构造加载结果。
+        /// 在后台线程中枚举指定方案下的所有子组与设置项，
+        /// 扁平成单一行序列（分组标题行 + 设置项行）供 ListBox 使用。
         /// </summary>
         private static SchemeLoadResult CollectSchemeData(Guid schemeGuid)
         {
@@ -393,20 +404,14 @@ namespace PowerSettingsExplorer
                 SchemeName = PowerManager.GetSchemeFriendlyName(schemeGuid)
             };
 
-            var subGroups = PowerManager.EnumerateSubGroups(schemeGuid);
-
-            foreach (Guid subGuid in subGroups)
+            foreach (Guid subGuid in PowerManager.EnumerateSubGroups(schemeGuid))
             {
-                var subGroup = new PowerSubGroup
-                {
-                    Guid = subGuid,
-                    FriendlyName = PowerManager.GetFriendlyName(schemeGuid, subGuid, null)
-                };
-                if (string.IsNullOrEmpty(subGroup.FriendlyName))
-                    subGroup.FriendlyName = subGuid.ToString();
+                string subName = PowerManager.GetFriendlyName(schemeGuid, subGuid, null);
+                if (string.IsNullOrEmpty(subName)) subName = subGuid.ToString();
 
-                var settingGuids = PowerManager.EnumerateSettings(schemeGuid, subGuid);
-                foreach (Guid settingGuid in settingGuids)
+                result.Rows.Add(new SettingRow { IsGroup = true, Title = subName });
+
+                foreach (Guid settingGuid in PowerManager.EnumerateSettings(schemeGuid, subGuid))
                 {
                     var setting = new PowerSetting
                     {
@@ -418,38 +423,38 @@ namespace PowerSettingsExplorer
                     if (string.IsNullOrEmpty(setting.FriendlyName))
                         setting.FriendlyName = settingGuid.ToString();
 
-                    subGroup.Settings.Add(setting);
+                    result.Rows.Add(new SettingRow { IsGroup = false, Setting = setting });
                 }
-
-                result.SubGroups.Add(subGroup);
             }
 
             return result;
         }
 
         /// <summary>
-        /// 方案加载结果：包含方案 GUID、名称及子组列表。
+        /// 方案加载结果：包含方案 GUID、名称及扁平的行序列。
         /// </summary>
         private class SchemeLoadResult
         {
             public Guid SchemeGuid { get; set; }
             public string SchemeName { get; set; } = "";
-            public List<PowerSubGroup> SubGroups { get; } = new();
+            public List<SettingRow> Rows { get; } = new();
+        }
+
+        /// <summary>
+        /// 左侧列表行模型：分组标题行（IsGroup=true）或设置项行（IsGroup=false）。
+        /// 布尔可见性配合 BooleanToVisibilityConverter 使用。
+        /// </summary>
+        private class SettingRow
+        {
+            public bool IsGroup { get; set; }
+            public bool IsSetting => !IsGroup;
+            public bool IsGroupVisible => IsGroup;
+            public bool IsSettingVisible => IsSetting;
+            public string Title { get; set; } = "";
+            public PowerSetting? Setting { get; set; }
         }
 
         // 选中设置 + 懒加载详情
-
-        /// <summary>
-        /// 设置项卡片鼠标左键点击事件：选中该设置项并异步加载详情。
-        /// </summary>
-        private void SettingItem_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
-        {
-            if (sender is FrameworkElement fe && fe.DataContext is PowerSetting setting)
-            {
-                _ = SelectSettingAsync(setting);
-                e.Handled = true;
-            }
-        }
 
         /// <summary>
         /// 选中指定设置项：更新标题信息，若详情未加载则异步加载后刷新界面。
@@ -547,23 +552,24 @@ namespace PowerSettingsExplorer
                 }
                 catch { }
 
-                // 无离散可能值时，尝试读取范围值与单位
-                if (setting.PossibleValues.Count == 0)
+                // 读取范围值与单位：若没有离散值，或离散值仅退化为边界两项
+                // （仅有最小值/最大值），则统一按范围处理并清空可能值列表，
+                // 使界面落到单输入框分支，而不是离散下拉框。
+                try
                 {
-                    try
+                    var (rmin, rmax) = PowerManager.GetValueRange(
+                        setting.SubGroupGuid, setting.Guid);
+                    bool boundaryOnly = setting.PossibleValues.Count <= 2;
+                    if (rmax > rmin && boundaryOnly)
                     {
-                        var (min, max) = PowerManager.GetValueRange(
+                        setting.MinValue = rmin;
+                        setting.MaxValue = rmax;
+                        setting.Units = PowerManager.GetValueUnits(
                             setting.SubGroupGuid, setting.Guid);
-                        if (max > min)
-                        {
-                            setting.MinValue = min;
-                            setting.MaxValue = max;
-                            setting.Units = PowerManager.GetValueUnits(
-                                setting.SubGroupGuid, setting.Guid);
-                        }
+                        setting.PossibleValues.Clear();
                     }
-                    catch { }
                 }
+                catch { }
 
                 try
                 {
@@ -585,8 +591,6 @@ namespace PowerSettingsExplorer
         {
             AcCombo.IsEnabled = enabled;
             DcCombo.IsEnabled = enabled;
-            AcSlider.IsEnabled = enabled;
-            DcSlider.IsEnabled = enabled;
             AcRangeBox.IsEnabled = enabled;
             DcRangeBox.IsEnabled = enabled;
         }
@@ -677,11 +681,23 @@ namespace PowerSettingsExplorer
             {
                 PopulateDiscreteCombo(AcCombo, _currentSetting, _currentSetting.AcValue);
                 PopulateDiscreteCombo(DcCombo, _currentSetting, _currentSetting.DcValue);
+                AcRangeHint.Visibility = Visibility.Collapsed;
+                DcRangeHint.Visibility = Visibility.Collapsed;
             }
             else if (isRange)
             {
-                SetupRange(AcSlider, AcRangeBox, _currentSetting, _currentSetting.AcValue);
-                SetupRange(DcSlider, DcRangeBox, _currentSetting, _currentSetting.DcValue);
+                SetupRange(AcRangeBox, _currentSetting, _currentSetting.AcValue);
+                SetupRange(DcRangeBox, _currentSetting, _currentSetting.DcValue);
+                string hint = BuildRangeHint(_currentSetting);
+                AcRangeHint.Text = hint;
+                DcRangeHint.Text = hint;
+                AcRangeHint.Visibility = Visibility.Visible;
+                DcRangeHint.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                AcRangeHint.Visibility = Visibility.Collapsed;
+                DcRangeHint.Visibility = Visibility.Collapsed;
             }
         }
 
@@ -716,54 +732,77 @@ namespace PowerSettingsExplorer
         /// <summary>
         /// 初始化范围值滑块与文本框的最小/最大值及当前值。
         /// </summary>
-        private void SetupRange(Slider slider, TextBox box, PowerSetting setting, uint current)
+        private void SetupRange(TextBox box, PowerSetting setting, uint current)
         {
-            _suppressEvents = true;
-            slider.Minimum = setting.MinValue;
-            slider.Maximum = setting.MaxValue;
-            // 范围较小的时候启用刻度吸附
-            slider.IsSnapToTickEnabled = (setting.MaxValue - setting.MinValue) <= 1000;
-            slider.TickFrequency = 1;
-            slider.Value = current;
-            box.Text = current.ToString();
-            _suppressEvents = false;
-        }
-
-        // 滑块 / 文本框 双向同步
-
-        /// <summary>
-        /// 滑块值变化事件：将滑块值同步到对应的文本框。
-        /// </summary>
-        private void Slider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
-        {
-            if (_suppressEvents || _currentSetting == null) return;
-            if (sender is not Slider slider) return;
-
-            var box = ReferenceEquals(slider, AcSlider) ? AcRangeBox : DcRangeBox;
-            uint v = (uint)Math.Round(slider.Value);
-            if (box.Text != v.ToString())
-                box.Text = v.ToString();
+            uint lo = setting.MinValue, hi = setting.MaxValue;
+            // 范围异常（min>max）时保持原值，避免 Math.Clamp 抛异常
+            uint clamped = hi < lo
+                ? current
+                : (current < lo ? lo : (current > hi ? hi : current));
+            box.Text = clamped.ToString();
         }
 
         /// <summary>
-        /// 范围文本框内容变化事件：将文本框值同步到对应的滑块（并做范围钳制）。
+        /// 构造范围值输入框下方的可填范围提示文字。
         /// </summary>
-        private void RangeBox_TextChanged(object sender, TextChangedEventArgs e)
+        private static string BuildRangeHint(PowerSetting setting)
         {
-            if (_suppressEvents || _currentSetting == null) return;
+            string unit = string.IsNullOrEmpty(setting.Units) ? "" : " " + setting.Units;
+            return $"可填范围：{setting.MinValue} ~ {setting.MaxValue}{unit}（超出将恢复原值）";
+        }
+
+        // 范围输入框：失焦时校验，超出范围恢复原值
+
+        /// <summary>
+        /// 范围输入框失焦事件：校验填写的数值——超出最大/最小值时恢复原值。
+        /// </summary>
+        private void RangeBox_LostFocus(object sender, RoutedEventArgs e)
+        {
             if (sender is not TextBox box) return;
+            ClampRangeInput(box);
+        }
 
-            var slider = ReferenceEquals(box, AcRangeBox) ? AcSlider : DcSlider;
-            if (uint.TryParse(box.Text, out uint v))
-            {
-                uint clamped = Math.Clamp(v, _currentSetting.MinValue, _currentSetting.MaxValue);
-                if ((uint)Math.Round(slider.Value) != clamped)
-                {
-                    _suppressEvents = true;
-                    slider.Value = clamped;
-                    _suppressEvents = false;
-                }
-            }
+        /// <summary>
+        /// 范围输入框回车事件：按下回车立即按当前文本校验，无需先离开焦点。
+        /// </summary>
+        private void RangeBox_KeyDown(object sender, KeyEventArgs e)
+        {
+            if (e.Key != System.Windows.Input.Key.Enter) return;
+            if (sender is not TextBox box) return;
+            ClampRangeInput(box);
+            e.Handled = true;
+        }
+
+        /// <summary>
+        /// 校验指定范围输入框的文本：
+        /// 若数值在 [MinValue, MaxValue] 范围内则保留；
+        /// 超出最大值或低于最小值，以及解析失败时，均恢复为该设置项的原值；
+        /// 结果同时回写到输入框与当前设置项。
+        /// </summary>
+        private void ClampRangeInput(TextBox box)
+        {
+            if (_currentSetting == null) return;
+            if (!_currentSetting.HasRangeValues) return;
+
+            bool isAc = ReferenceEquals(box, AcRangeBox);
+            uint fallback = isAc ? _currentSetting.AcValue : _currentSetting.DcValue;
+
+            uint lo = _currentSetting.MinValue;
+            uint hi = _currentSetting.MaxValue;
+
+            // 范围异常（min>max）时不做校验，避免界面无反应
+            if (hi < lo) return;
+
+            uint result;
+            if (uint.TryParse(box.Text?.Trim(), out uint v) && v >= lo && v <= hi)
+                result = v;          // 在合法范围内，保留输入值
+            else
+                result = fallback;   // 超出范围或解析失败，恢复原值
+
+            box.Text = result.ToString();
+
+            if (isAc) _currentSetting.AcValue = result;
+            else _currentSetting.DcValue = result;
         }
 
         // 应用修改
@@ -854,7 +893,7 @@ namespace PowerSettingsExplorer
         {
             if (_currentSetting == null) return 0;
             if (_currentSetting.HasDiscreteValues) return GetSelectedTag(AcCombo);
-            if (_currentSetting.HasRangeValues) return ParseRangeValue(AcRangeBox, _currentSetting);
+            if (_currentSetting.HasRangeValues) return ParseRangeValue(AcRangeBox, _currentSetting, _currentSetting.AcValue);
             return _currentSetting.AcValue;
         }
 
@@ -865,7 +904,7 @@ namespace PowerSettingsExplorer
         {
             if (_currentSetting == null) return 0;
             if (_currentSetting.HasDiscreteValues) return GetSelectedTag(DcCombo);
-            if (_currentSetting.HasRangeValues) return ParseRangeValue(DcRangeBox, _currentSetting);
+            if (_currentSetting.HasRangeValues) return ParseRangeValue(DcRangeBox, _currentSetting, _currentSetting.DcValue);
             return _currentSetting.DcValue;
         }
 
@@ -878,13 +917,13 @@ namespace PowerSettingsExplorer
         }
 
         /// <summary>
-        /// 解析范围文本框中的数值并钳制到合法范围内。
+        /// 解析范围文本框中的数值：在合法范围内则返回该值，否则返回原值。
         /// </summary>
-        private static uint ParseRangeValue(TextBox box, PowerSetting setting)
+        private static uint ParseRangeValue(TextBox box, PowerSetting setting, uint fallback)
         {
-            if (uint.TryParse(box.Text, out uint v))
-                return Math.Clamp(v, setting.MinValue, setting.MaxValue);
-            return setting.AcValue;
+            if (uint.TryParse(box.Text, out uint v) && v >= setting.MinValue && v <= setting.MaxValue)
+                return v;
+            return fallback;
         }
     }
 }

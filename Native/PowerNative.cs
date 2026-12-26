@@ -87,6 +87,30 @@ namespace PowerSettingsExplorer.Native
             ref Guid PowerSettingGuid,
             uint DcValueIndex);
 
+        // 【新增】默认值读取
+
+        /// <summary>
+        /// 读取指定设置在交流电（AC）下的默认值索引。
+        /// </summary>
+        [DllImport("powrprof.dll")]
+        public static extern uint PowerReadDefaultvalueIndex(
+            IntPtr RootPowerKey,
+            ref Guid SchemeGuid,
+            ref Guid SubGroupGuid,
+            ref Guid PowerSettingGuid,
+            out uint AcValueIndex);
+
+        /// <summary>
+        /// 读取指定设置在直流电（DC）下的默认值索引。
+        /// </summary>
+        [DllImport("powrprof.dll")]
+        public static extern uint PowerReadDefaultDCValueIndex(
+            IntPtr RootPowerKey,
+            ref Guid SchemeGuid,
+            ref Guid SubGroupGuid,
+            ref Guid PowerSettingGuid,
+            out uint DcValueIndex);
+
         // 名称 / 描述
 
         /// <summary>

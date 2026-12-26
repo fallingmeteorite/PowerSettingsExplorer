@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Runtime.InteropServices;
+using System.Text;
 using PowerSettingsExplorer.Models;
 using PowerSettingsExplorer.Native;
 
@@ -19,7 +20,10 @@ namespace PowerSettingsExplorer.Services
         private const int MAX_SCHEMES = 100;
         private const int MAX_SUBGROUPS = 500;
         private const int MAX_SETTINGS = 1000;
-        private const int MAX_POSSIBLE_VALUES = 200;
+
+        // 离散可选值数量阈值：只要探测到列表里有超过该值数量的项，就不再继续数，
+        // 直接走"只取最小/最大/首/末"的快速分支，避免逐项遍历整张表。
+        private const uint POSSIBLE_VALUES_LIMIT = 20u;
 
         // 字符串缓冲区最大字节数
         private const int MAX_STRING_BYTES = 64 * 1024;
@@ -37,12 +41,10 @@ namespace PowerSettingsExplorer.Services
 
             try
             {
-                // 将非托管内存中的 GUID 转换为托管 Guid 对象
                 return Marshal.PtrToStructure<Guid>(ptr);
             }
             finally
             {
-                // 释放系统分配的非托管内存
                 PowerNative.LocalFree(ptr);
             }
         }
@@ -58,15 +60,12 @@ namespace PowerSettingsExplorer.Services
                 Guid buffer = Guid.Empty;
                 uint size = (uint)Marshal.SizeOf<Guid>();
 
-                // 枚举方案时 SchemeGuid 与 SubGroup 都传 IntPtr.Zero
                 uint err = PowerNative.PowerEnumerate(
                     IntPtr.Zero, IntPtr.Zero, IntPtr.Zero,
                     PowerNative.ACCESS_SCHEME, index,
                     ref buffer, ref size);
 
-                // 没有更多项时退出循环
                 if (err == ERROR_NO_MORE_ITEMS) break;
-                // 其他错误也退出循环
                 if (err != ERROR_SUCCESS) break;
 
                 list.Add(buffer);
@@ -228,59 +227,160 @@ namespace PowerSettingsExplorer.Services
         // 可能值
 
         /// <summary>
-        /// 获取指定设置项的所有可能值（离散值）列表。
+        /// 获取指定设置项的离散可选值。
+        /// 只探测到 POSSIBLE_VALUES_LIMIT + 1 个就停止：
+        ///   - 不超过阈值：返回完整列表；
+        ///   - 超过阈值：不再逐项遍历，只返回两个具体值（首项 / 末项，即最小与最大）。
         /// </summary>
         public static ObservableCollection<PossibleValue> GetPossibleValues(
             Guid subGroupGuid, Guid settingGuid)
         {
-            var list = new ObservableCollection<PossibleValue>();
             Guid sub = subGroupGuid;
             Guid set = settingGuid;
+            var list = new ObservableCollection<PossibleValue>();
+
+            // 只数到阈值+1，超过就停，绝不遍历整张表
+            uint probed = ProbePossibleValueCount(sub, set, POSSIBLE_VALUES_LIMIT + 1u);
+            if (probed == 0) return list;
+
+            if (probed > POSSIBLE_VALUES_LIMIT)
+            {
+                // 超限：最小/最大直接取系统记录的 range（O(1)，无需遍历）
+                (uint min, uint max) = GetValueRange(sub, set);
+                list.Add(new PossibleValue
+                {
+                    Value = min,
+                    FriendlyName = min.ToString(),
+                    Description = "最小值（列表过大，未逐项枚举）"
+                });
+                if (max != min)
+                {
+                    list.Add(new PossibleValue
+                    {
+                        Value = max,
+                        FriendlyName = max.ToString(),
+                        Description = "最大值（列表过大，未逐项枚举）"
+                    });
+                }
+                return list;
+            }
+
+            // 阈值内：读取完整列表
+            for (uint i = 0; i < probed; i++)
+            {
+                PossibleValue v = ReadPossibleValueAt(sub, set, i);
+                if (v != null) list.Add(v);
+            }
+
+            return list;
+        }
+
+        /// <summary>
+        /// 获取指定设置项离散可选值的四个展示量：最小值、最大值、列表第一项、列表最后一项。
+        /// 不遍历整张表：最小/最大来自 PowerReadValueMin/Max（O(1)），第一项来自索引 0；
+        /// 当项数不超过阈值时第四项（末项）来自真实末索引，否则用最大值充当末项。
+        /// </summary>
+        public static (uint Min, uint Max, uint First, uint Last) GetPossibleValueSummary(
+            Guid subGroupGuid, Guid settingGuid)
+        {
+            Guid sub = subGroupGuid;
+            Guid set = settingGuid;
+
+            // O(1) 直接拿到系统记录的最小/最大值
+            (uint min, uint max) = GetValueRange(sub, set);
+
+            // 第一项：只读索引 0（单点，不遍历）
+            PossibleValue first = ReadPossibleValueAt(sub, set, 0);
+            uint firstValue = first != null ? first.Value : min;
+
+            // 只数到阈值+1，判断是否超限
+            uint probed = ProbePossibleValueCount(sub, set, POSSIBLE_VALUES_LIMIT + 1u);
+            uint lastValue;
+            if (probed == 0)
+            {
+                lastValue = firstValue;
+            }
+            else if (probed > POSSIBLE_VALUES_LIMIT)
+            {
+                // 列表过大：不去取真实末索引，直接以最大值充当末项
+                lastValue = max;
+            }
+            else
+            {
+                PossibleValue last = ReadPossibleValueAt(sub, set, probed - 1);
+                lastValue = last != null ? last.Value : max;
+            }
+
+            return (min, max, firstValue, lastValue);
+        }
+
+        /// <summary>
+        /// 探测离散可选值的项数，但最多只数到 stopAt 个就返回。
+        /// 返回值等于 stopAt 时表示"至少有这么多项（已超阈值，不必再数）"；
+        /// 小于 stopAt 时为真实项数。逐项只查存在性，不分配字符串缓冲区。
+        /// </summary>
+        private static uint ProbePossibleValueCount(Guid sub, Guid set, uint stopAt)
+        {
+            uint count = 0;
             uint index = 0;
 
-            while (index < MAX_POSSIBLE_VALUES)
+            while (index < stopAt)
             {
                 uint type = 0;
                 uint size = 0;
 
-                // 第一次调用获取所需缓冲区大小
                 uint err = PowerNative.PowerReadPossibleValue(
                     IntPtr.Zero, ref sub, ref set,
                     out type, index, IntPtr.Zero, ref size);
 
                 if (err != ERROR_SUCCESS || size == 0) break;
-                if (size > MAX_STRING_BYTES) break;
 
-                IntPtr buffer = Marshal.AllocHGlobal((int)size);
-                try
-                {
-                    // 第二次调用填充缓冲区数据
-                    err = PowerNative.PowerReadPossibleValue(
-                        IntPtr.Zero, ref sub, ref set,
-                        out type, index, buffer, ref size);
-                    if (err != ERROR_SUCCESS) break;
-
-                    // 从缓冲区读取数值
-                    uint value = size >= 4 ? (uint)Marshal.ReadInt32(buffer) : 0u;
-                    string friendly = ReadPossibleFriendlyName(sub, set, index);
-                    string desc = ReadPossibleDescription(sub, set, index);
-
-                    list.Add(new PossibleValue
-                    {
-                        Value = value,
-                        FriendlyName = string.IsNullOrEmpty(friendly) ? value.ToString() : friendly,
-                        Description = desc
-                    });
-                }
-                finally
-                {
-                    Marshal.FreeHGlobal(buffer);
-                }
-
+                count++;
                 index++;
             }
 
-            return list;
+            return count;
+        }
+
+        /// <summary>
+        /// 读取指定索引处的单个离散可选值（数值 + 显示名称 + 描述）。
+        /// 读取失败返回 null。
+        /// </summary>
+        private static PossibleValue? ReadPossibleValueAt(Guid sub, Guid set, uint index)
+        {
+            uint type = 0;
+            uint size = 0;
+
+            uint err = PowerNative.PowerReadPossibleValue(
+                IntPtr.Zero, ref sub, ref set,
+                out type, index, IntPtr.Zero, ref size);
+
+            if (err != ERROR_SUCCESS || size == 0) return null;
+            if (size > MAX_STRING_BYTES) return null;
+
+            IntPtr buffer = Marshal.AllocHGlobal((int)size);
+            try
+            {
+                err = PowerNative.PowerReadPossibleValue(
+                    IntPtr.Zero, ref sub, ref set,
+                    out type, index, buffer, ref size);
+                if (err != ERROR_SUCCESS) return null;
+
+                uint value = size >= 4 ? (uint)Marshal.ReadInt32(buffer) : 0u;
+                string friendly = ReadPossibleFriendlyName(sub, set, index);
+                string desc = ReadPossibleDescription(sub, set, index);
+
+                return new PossibleValue
+                {
+                    Value = value,
+                    FriendlyName = string.IsNullOrEmpty(friendly) ? value.ToString() : friendly,
+                    Description = desc
+                };
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(buffer);
+            }
         }
 
         /// <summary>
@@ -323,7 +423,6 @@ namespace PowerSettingsExplorer.Services
             uint errMin = PowerNative.PowerReadValueMin(IntPtr.Zero, ref sub, ref set, out min);
             uint errMax = PowerNative.PowerReadValueMax(IntPtr.Zero, ref sub, ref set, out max);
 
-            // 任一读取失败则返回零范围
             if (errMin != ERROR_SUCCESS || errMax != ERROR_SUCCESS)
                 return (0, 0);
 
@@ -391,6 +490,83 @@ namespace PowerSettingsExplorer.Services
                 throw new InvalidOperationException($"写入 DC 值失败，错误码 {err}");
         }
 
+        // 【新增】默认值读取
+
+        /// <summary>
+        /// 读取指定设置在交流电（AC）下的默认值索引。
+        /// </summary>
+        public static uint ReadDefaultACValueIndex(Guid schemeGuid, Guid subGroupGuid, Guid settingGuid)
+        {
+            uint err = PowerNative.PowerReadDefaultvalueIndex(
+                IntPtr.Zero, ref schemeGuid, ref subGroupGuid, ref settingGuid, out uint value);
+            if (err != ERROR_SUCCESS)
+                throw new InvalidOperationException($"读取 AC 默认值失败，错误码 {err}");
+            return value;
+        }
+
+        /// <summary>
+        /// 读取指定设置在直流电（DC）下的默认值索引。
+        /// </summary>
+        public static uint ReadDefaultDCValueIndex(Guid schemeGuid, Guid subGroupGuid, Guid settingGuid)
+        {
+            uint err = PowerNative.PowerReadDefaultDCValueIndex(
+                IntPtr.Zero, ref schemeGuid, ref subGroupGuid, ref settingGuid, out uint value);
+            if (err != ERROR_SUCCESS)
+                throw new InvalidOperationException($"读取 DC 默认值失败，错误码 {err}");
+            return value;
+        }
+
+        /// <summary>
+        /// 汇总所有电源方案的默认值文本，格式：
+        ///   Balanced:  AC=Core  |  DC=Core
+        /// </summary>
+        public static string BuildDefaultValuesText(Guid subGroupGuid, Guid settingGuid)
+        {
+            var sb = new StringBuilder();
+            try
+            {
+                foreach (Guid scheme in EnumerateSchemes())
+                {
+                    string schemeName = GetSchemeFriendlyName(scheme);
+                    if (string.IsNullOrEmpty(schemeName)) schemeName = scheme.ToString();
+
+                    string acText = "?", dcText = "?";
+                    try
+                    {
+                        uint ac = ReadDefaultACValueIndex(scheme, subGroupGuid, settingGuid);
+                        acText = ResolveValueName(subGroupGuid, settingGuid, ac);
+                    }
+                    catch { }
+                    try
+                    {
+                        uint dc = ReadDefaultDCValueIndex(scheme, subGroupGuid, settingGuid);
+                        dcText = ResolveValueName(subGroupGuid, settingGuid, dc);
+                    }
+                    catch { }
+
+                    if (sb.Length > 0) sb.Append('\n');
+                    sb.Append($"{schemeName}:  AC={acText}  |  DC={dcText}");
+                }
+            }
+            catch { }
+            return sb.ToString();
+        }
+
+        /// <summary>
+        /// 将数值解析为友好的名称（在可能值列表中查找）。
+        /// </summary>
+        private static string ResolveValueName(Guid subGroupGuid, Guid settingGuid, uint value)
+        {
+            try
+            {
+                var list = GetPossibleValues(subGroupGuid, settingGuid);
+                foreach (var pv in list)
+                    if (pv.Value == value) return pv.FriendlyName;
+            }
+            catch { }
+            return value.ToString();
+        }
+
         // 字符串读取基础设施
 
         /// <summary>
@@ -400,21 +576,17 @@ namespace PowerSettingsExplorer.Services
 
         /// <summary>
         /// 通用的字符串读取方法：先查询所需大小，再分配缓冲区读取内容。
-        /// 使用两次调用模式（第一次获取大小，第二次填充数据）。
         /// </summary>
         private static string ReadStringInternal(ReadStringCallback call)
         {
             uint size = 0;
-            // 第一次调用：查询所需缓冲区大小
             call(IntPtr.Zero, ref size);
 
-            // 大小无效或超出上限时返回空字符串
             if (size == 0 || size > MAX_STRING_BYTES) return "";
 
             IntPtr buffer = Marshal.AllocHGlobal((int)size);
             try
             {
-                // 第二次调用：填充缓冲区
                 uint err = call(buffer, ref size);
                 return err == ERROR_SUCCESS ? Marshal.PtrToStringUni(buffer) ?? "" : "";
             }
@@ -428,7 +600,6 @@ namespace PowerSettingsExplorer.Services
 
         /// <summary>
         /// 在非托管内存中分配一个 GUID 并写入指定值，返回指针。
-        /// 调用方负责使用 Marshal.FreeHGlobal 释放。
         /// </summary>
         private static IntPtr AllocGuid(Guid guid)
         {

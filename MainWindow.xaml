@@ -11,6 +11,9 @@
     <!-- 资源区 -->
     <Window.Resources>
 
+        <!-- 布尔 -> 可见性 转换器（列表分组/设置项行的显隐切换） -->
+        <BooleanToVisibilityConverter x:Key="BoolToVis"/>
+
         <!-- 可选中文字：只读但可选中复制的 TextBox 样式 -->
         <Style x:Key="SelectableText" TargetType="TextBox">
             <!-- 只读且允许显示光标 -->
@@ -318,6 +321,41 @@
             </Style.Triggers>
         </Style>
 
+        <!-- 设置项可选行：默认沿用卡片样式，被选中时用强调色与加粗明显区分 -->
+        <Style x:Key="SettingItemSelectable" TargetType="Border"
+               BasedOn="{StaticResource SettingItemBorder}">
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=ListBoxItem}}"
+                             Value="True">
+                    <Setter Property="Background" Value="{DynamicResource ItemHoverBg}"/>
+                    <Setter Property="BorderBrush" Value="{DynamicResource Accent}"/>
+                    <Setter Property="TextElement.Foreground" Value="{DynamicResource AccentText}"/>
+                    <Setter Property="TextElement.FontWeight" Value="SemiBold"/>
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+
+        <!-- ListBox 行容器：去掉系统默认选中蓝底，选中效果交由上面的行样式处理；
+             分组标题行不可用（IsEnabled=false），键盘上下键会自动跳过它们 -->
+        <Style x:Key="SettingListBoxItem" TargetType="ListBoxItem">
+            <!-- 关闭系统键盘焦点虚线框：其按整行边界绘制、与带左边距的卡片错位；
+                 选中区分已交由强调色高亮样式处理，无需焦点矩形 -->
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="IsEnabled" Value="{Binding IsSetting}"/>
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="Margin" Value="0"/>
+            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ListBoxItem">
+                        <Border Background="Transparent">
+                            <ContentPresenter HorizontalAlignment="Stretch"/>
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
     </Window.Resources>
 
     <!-- 主体布局：顶部状态栏 + 下方左右两栏 -->
@@ -416,52 +454,53 @@
                         </StackPanel>
                     </Border>
 
-                    <!-- 分组与设置项列表 -->
-                    <ScrollViewer VerticalScrollBarVisibility="Auto">
-                        <ItemsControl x:Name="GroupsList" Margin="12">
-                            <ItemsControl.ItemTemplate>
-                                <DataTemplate>
-                                    <StackPanel Margin="0,0,0,10">
+                    <!-- 分组与设置项列表：支持上下方向键在设置项间移动，选中项高亮区分 -->
+                    <ListBox x:Name="GroupsList"
+                             Margin="12"
+                             Background="Transparent"
+                             BorderThickness="0"
+                             Focusable="True"
+                             ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                             ScrollViewer.VerticalScrollBarVisibility="Auto"
+                             ItemContainerStyle="{StaticResource SettingListBoxItem}"
+                             SelectionChanged="GroupsList_SelectionChanged">
+                        <ListBox.ItemTemplate>
+                            <DataTemplate>
+                                <Grid>
 
-                                        <!-- 分组标题 -->
-                                        <Border Style="{StaticResource GroupHeaderBorder}">
-                                            <StackPanel Orientation="Horizontal">
-                                                <TextBlock Text="▍"
-                                                           FontSize="12"
-                                                           Foreground="{DynamicResource Accent}"
-                                                           VerticalAlignment="Center"
-                                                           Margin="0,0,6,0"/>
-                                                <TextBlock Text="{Binding FriendlyName}"
-                                                           FontSize="13"
-                                                           FontWeight="SemiBold"
-                                                           Foreground="{DynamicResource GroupText}"
-                                                           VerticalAlignment="Center"
-                                                           TextTrimming="CharacterEllipsis"/>
-                                            </StackPanel>
-                                        </Border>
+                                    <!-- 分组标题行（不可选，键盘自动跳过） -->
+                                    <Border Style="{StaticResource GroupHeaderBorder}"
+                                            Visibility="{Binding IsGroupVisible, Converter={StaticResource BoolToVis}}">
+                                        <StackPanel Orientation="Horizontal">
+                                            <TextBlock Text="▍"
+                                                       FontSize="12"
+                                                       Foreground="{DynamicResource Accent}"
+                                                       VerticalAlignment="Center"
+                                                       Margin="0,0,6,0"/>
+                                            <TextBlock Text="{Binding Title}"
+                                                       FontSize="13"
+                                                       FontWeight="SemiBold"
+                                                       Foreground="{DynamicResource GroupText}"
+                                                       VerticalAlignment="Center"
+                                                       TextTrimming="CharacterEllipsis"/>
+                                        </StackPanel>
+                                    </Border>
 
-                                        <!-- 设置项列表 -->
-                                        <ItemsControl ItemsSource="{Binding Settings}"
-                                                      Margin="10,0,0,0">
-                                            <ItemsControl.ItemTemplate>
-                                                <DataTemplate>
-                                                    <Border Style="{StaticResource SettingItemBorder}"
-                                                            MouseLeftButtonDown="SettingItem_MouseLeftButtonDown">
-                                                        <TextBlock Text="{Binding FriendlyName}"
-                                                                   FontSize="12.5"
-                                                                   Foreground="{DynamicResource TextBody}"
-                                                                   TextWrapping="NoWrap"
-                                                                   TextTrimming="CharacterEllipsis"/>
-                                                    </Border>
-                                                </DataTemplate>
-                                            </ItemsControl.ItemTemplate>
-                                        </ItemsControl>
+                                    <!-- 设置项行（可选，选中高亮） -->
+                                    <Border Style="{StaticResource SettingItemSelectable}"
+                                            Margin="10,0,0,4"
+                                            Visibility="{Binding IsSettingVisible, Converter={StaticResource BoolToVis}}">
+                                        <TextBlock Text="{Binding Setting.FriendlyName}"
+                                                   FontSize="12.5"
+                                                   Foreground="{DynamicResource TextBody}"
+                                                   TextWrapping="NoWrap"
+                                                   TextTrimming="CharacterEllipsis"/>
+                                    </Border>
 
-                                    </StackPanel>
-                                </DataTemplate>
-                            </ItemsControl.ItemTemplate>
-                        </ItemsControl>
-                    </ScrollViewer>
+                                </Grid>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
 
                 </DockPanel>
             </Border>
@@ -588,26 +627,25 @@
                                         <ComboBox x:Name="AcCombo"
                                                   Style="{StaticResource ModernComboBox}"
                                                   Visibility="Collapsed"/>
-                                        <!-- 范围值滑块与输入框 -->
-                                        <Grid x:Name="AcRangePanel" Visibility="Collapsed">
-                                            <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="*"/>
-                                                <ColumnDefinition Width="80"/>
-                                            </Grid.ColumnDefinitions>
-                                            <Slider x:Name="AcSlider"
-                                                    IsSnapToTickEnabled="True"
-                                                    TickFrequency="1"
-                                                    ValueChanged="Slider_ValueChanged"/>
+                                        <!-- 范围值：仅一个输入框（超界自动恢复原值） -->
+                                        <Border x:Name="AcRangePanel" Visibility="Collapsed">
                                             <TextBox x:Name="AcRangeBox"
-                                                     Grid.Column="1"
-                                                     Margin="10,0,0,0"
                                                      VerticalContentAlignment="Center"
                                                      FontSize="13"
+                                                     Padding="6,4"
                                                      BorderBrush="{DynamicResource ComboBorder}"
                                                      Background="{DynamicResource PanelBg}"
                                                      Foreground="{DynamicResource TextBody}"
-                                                     TextChanged="RangeBox_TextChanged"/>
-                                        </Grid>
+                                                     LostFocus="RangeBox_LostFocus"
+                                                     KeyDown="RangeBox_KeyDown"/>
+                                        </Border>
+                                        <!-- 范围可填提示 -->
+                                        <TextBox x:Name="AcRangeHint"
+                                                 Style="{StaticResource SelectableTextSingle}"
+                                                 FontSize="11"
+                                                 Foreground="{DynamicResource TextMuted}"
+                                                 Margin="0,4,0,0"
+                                                 Visibility="Collapsed"/>
                                         <!-- 无可用值提示 -->
                                         <TextBox x:Name="AcNoValuesText"
                                                  Text="（该设置无可用值）"
@@ -641,26 +679,25 @@
                                         <ComboBox x:Name="DcCombo"
                                                   Style="{StaticResource ModernComboBox}"
                                                   Visibility="Collapsed"/>
-                                        <!-- 范围值滑块与输入框 -->
-                                        <Grid x:Name="DcRangePanel" Visibility="Collapsed">
-                                            <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="*"/>
-                                                <ColumnDefinition Width="80"/>
-                                            </Grid.ColumnDefinitions>
-                                            <Slider x:Name="DcSlider"
-                                                    IsSnapToTickEnabled="True"
-                                                    TickFrequency="1"
-                                                    ValueChanged="Slider_ValueChanged"/>
+                                        <!-- 范围值：仅一个输入框（超界自动恢复原值） -->
+                                        <Border x:Name="DcRangePanel" Visibility="Collapsed">
                                             <TextBox x:Name="DcRangeBox"
-                                                     Grid.Column="1"
-                                                     Margin="10,0,0,0"
                                                      VerticalContentAlignment="Center"
                                                      FontSize="13"
+                                                     Padding="6,4"
                                                      BorderBrush="{DynamicResource ComboBorder}"
                                                      Background="{DynamicResource PanelBg}"
                                                      Foreground="{DynamicResource TextBody}"
-                                                     TextChanged="RangeBox_TextChanged"/>
-                                        </Grid>
+                                                     LostFocus="RangeBox_LostFocus"
+                                                     KeyDown="RangeBox_KeyDown"/>
+                                        </Border>
+                                        <!-- 范围可填提示 -->
+                                        <TextBox x:Name="DcRangeHint"
+                                                 Style="{StaticResource SelectableTextSingle}"
+                                                 FontSize="11"
+                                                 Foreground="{DynamicResource TextMuted}"
+                                                 Margin="0,4,0,0"
+                                                 Visibility="Collapsed"/>
                                         <!-- 无可用值提示 -->
                                         <TextBox x:Name="DcNoValuesText"
                                                  Text="（该设置无可用值）"
