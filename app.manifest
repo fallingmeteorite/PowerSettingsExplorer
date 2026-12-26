@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<assembly manifestVersion="1.0" xmlns="urn:schemas-microsoft-com:asm.v1">
+	<!-- 程序集标识：版本号与程序名称 -->
+	<assemblyIdentity version="1.0.0.0" name="PowerSettingsExplorer"/>
+
+	<!-- 信任信息：定义进程请求的权限级别 -->
+	<trustInfo xmlns="urn:schemas-microsoft-com:asm.v2">
+		<security>
+			<!-- 请求的执行级别：requireAdministrator 表示需要管理员权限运行 -->
+			<requestedPrivileges xmlns="urn:schemas-microsoft-com:asm.v3">
+				<requestedExecutionLevel level="requireAdministrator" uiAccess="false" />
+			</requestedPrivileges>
+		</security>
+	</trustInfo>
+</assembly>
