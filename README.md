@@ -1,0 +1,2 @@
+# PowerSettingsExplorer
+一个基于现代UI框架的电源计划设置软件
