@@ -266,7 +266,7 @@ namespace PowerSettingsExplorer.Services
             // 阈值内：读取完整列表
             for (uint i = 0; i < probed; i++)
             {
-                PossibleValue v = ReadPossibleValueAt(sub, set, i);
+                PossibleValue? v = ReadPossibleValueAt(sub, set, i);
                 if (v != null) list.Add(v);
             }
 
@@ -288,8 +288,8 @@ namespace PowerSettingsExplorer.Services
             (uint min, uint max) = GetValueRange(sub, set);
 
             // 第一项：只读索引 0（单点，不遍历）
-            PossibleValue first = ReadPossibleValueAt(sub, set, 0);
-            uint firstValue = first != null ? first.Value : min;
+            PossibleValue? first = ReadPossibleValueAt(sub, set, 0);
+            uint firstValue = first?.Value ?? min;
 
             // 只数到阈值+1，判断是否超限
             uint probed = ProbePossibleValueCount(sub, set, POSSIBLE_VALUES_LIMIT + 1u);
@@ -305,8 +305,8 @@ namespace PowerSettingsExplorer.Services
             }
             else
             {
-                PossibleValue last = ReadPossibleValueAt(sub, set, probed - 1);
-                lastValue = last != null ? last.Value : max;
+                PossibleValue? last = ReadPossibleValueAt(sub, set, probed - 1);
+                lastValue = last?.Value ?? max;
             }
 
             return (min, max, firstValue, lastValue);

@@ -59,13 +59,17 @@ namespace PowerSettingsExplorer
 
             var transparentLayer = new Border { Margin = new Thickness(18) };
 
+            // 安全获取面板背景：owner 可能为 null，资源也可能不是 Brush
+            Brush panelBg = Brushes.White;
+            if (owner != null && owner.Resources["PanelBg"] is Brush b) panelBg = b;
+
             var root = new Border
             {
                 CornerRadius = new CornerRadius(16),
                 Padding = new Thickness(26, 22, 26, 20),
                 SnapsToDevicePixels = true,
                 UseLayoutRounding = true,
-                Background = (Brush)(owner.Resources["PanelBg"] ?? Brushes.White)
+                Background = panelBg
             };
             root.SetResourceReference(Border.BorderBrushProperty, "CardBorder");
             root.BorderThickness = new Thickness(1);
