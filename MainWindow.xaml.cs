@@ -40,6 +40,11 @@ namespace PowerSettingsExplorer
         private bool _showHidden;
         private uint _currentRangeStep;
 
+        // 配置持久化（程序目录 config.json）
+        private AppConfig _config = new();
+        private bool _configLoaded;
+        private bool _suppressSearchSave;
+
         // 主题色定义
 
         // 亮色主题的颜色字典
@@ -155,28 +160,140 @@ namespace PowerSettingsExplorer
         // 初始化
 
         /// <summary>
-        /// 构造函数：初始化窗口组件、注册加载事件并设置初始主题与状态显示。
+        /// 构造函数：初始化窗口组件、加载配置、注册加载与关闭事件，并设置初始主题与状态显示。
         /// </summary>
         public MainWindow()
         {
             InitializeComponent();
             Loaded += MainWindow_Loaded;
+            Closing += MainWindow_Closing;
 
-            try { _favorites = LoadFavorites(); } catch { _favorites = new(); }
+            // 读取程序目录下的 config.json（不存在时返回默认配置）
+            _config = ConfigStore.Load();
+            _configLoaded = true;
 
-            // 启动时按系统偏好选择初始主题（读取失败则保持亮色）
-            try { _isDarkTheme = IsSystemDarkMode(); } catch { }
+            _favorites = new HashSet<string>(_config.Favorites);
+            _showHidden = _config.ShowHidden;
+            _isDarkTheme = _config.IsDarkTheme;
+
             ApplyThemeColors(_isDarkTheme);
             UpdateThemeButtonText();
             UpdateAdminBadge();
+
+            // 恢复窗口位置/尺寸（首次运行时保持默认居中）
+            RestoreWindowState();
         }
 
         /// <summary>
-        /// 窗口加载完成后，异步加载电源方案列表与当前活动方案。
+        /// 窗口加载完成后，异步加载电源方案列表与当前活动方案，随后恢复上次的界面状态。
         /// </summary>
         private async void MainWindow_Loaded(object sender, RoutedEventArgs e)
         {
             await LoadSchemesAndActiveAsync();
+            RestoreUiStateFromConfig();
+        }
+
+        /// <summary>
+        /// 窗口关闭时保存全部界面状态到 config.json。
+        /// </summary>
+        private void MainWindow_Closing(object? sender, System.ComponentModel.CancelEventArgs e)
+        {
+            // 最大化时 Width/Height 为最大化尺寸，应取 RestoreBounds
+            Rect bounds = WindowState == WindowState.Normal
+                ? new Rect(Left, Top, Width, Height)
+                : RestoreBounds;
+
+            _config.WindowWidth = bounds.Width;
+            _config.WindowHeight = bounds.Height;
+            _config.WindowLeft = bounds.Left;
+            _config.WindowTop = bounds.Top;
+            _config.WindowMaximized = WindowState == WindowState.Maximized;
+
+            _config.IsDarkTheme = _isDarkTheme;
+            _config.ShowHidden = _showHidden;
+            _config.Favorites = _favorites.ToList();
+            _config.SearchText = SearchBox?.Text ?? "";
+            _config.LastSchemeGuid = _activeSchemeGuid.ToString("B");
+            _config.LastSettingGuid = _currentSetting?.Guid.ToString("B") ?? "";
+
+            ConfigStore.Save(_config);
+        }
+
+        /// <summary>恢复上次保存的窗口尺寸与位置（首次运行时保持默认居中）。</summary>
+        private void RestoreWindowState()
+        {
+            if (_config.WindowWidth >= MinWidth && _config.WindowHeight >= MinHeight)
+            {
+                Width = _config.WindowWidth;
+                Height = _config.WindowHeight;
+            }
+
+            if (!double.IsNaN(_config.WindowLeft) && _config.WindowLeft > 0
+                && _config.WindowLeft < SystemParameters.VirtualScreenWidth
+                && _config.WindowTop >= 0
+                && _config.WindowTop < SystemParameters.VirtualScreenHeight)
+            {
+                WindowStartupLocation = WindowStartupLocation.Manual;
+                Left = _config.WindowLeft;
+                Top = _config.WindowTop;
+            }
+
+            if (_config.WindowMaximized) WindowState = WindowState.Maximized;
+        }
+
+        /// <summary>
+        /// 加载完成后恢复搜索词、隐藏开关、上次选中的方案与设置项。
+        /// 方案仅做展示选中，不强制切换系统电源方案。
+        /// </summary>
+        private void RestoreUiStateFromConfig()
+        {
+            if (!_configLoaded) return;
+
+            // 隐藏开关
+            if (ShowHiddenChk != null) ShowHiddenChk.IsChecked = _config.ShowHidden;
+
+            // 搜索词（会触发 TextChanged → RefreshListRows）
+            _suppressSearchSave = true;
+            if (SearchBox != null && !string.IsNullOrEmpty(_config.SearchText))
+                SearchBox.Text = _config.SearchText;
+            _suppressSearchSave = false;
+            RefreshListRows();
+
+            // 上次选中的方案（仅展示选中，不切换系统方案）
+            if (Guid.TryParse(_config.LastSchemeGuid, out Guid lastScheme)
+                && SchemeCombo.ItemsSource is IEnumerable<PowerScheme> list)
+            {
+                var item = list.FirstOrDefault(s => s.Guid == lastScheme);
+                if (item != null)
+                {
+                    _suppressSchemeChange = true;
+                    SchemeCombo.SelectedItem = item;
+                    _suppressSchemeChange = false;
+                }
+            }
+
+            // 上次选中的设置项
+            if (Guid.TryParse(_config.LastSettingGuid, out Guid lastSetting))
+            {
+                var rows = GroupsList.ItemsSource as IEnumerable<SettingRow>;
+                var row = rows?.FirstOrDefault(
+                    r => r.IsSetting && r.Setting?.Guid == lastSetting);
+                if (row != null)
+                {
+                    GroupsList.SelectedItem = row;
+                    GroupsList.ScrollIntoView(row);
+                }
+            }
+        }
+
+        /// <summary>即时保存轻量偏好（主题/收藏/隐藏开关等），防止异常退出丢失。</summary>
+        private void SavePreferences()
+        {
+            if (!_configLoaded) return;
+            _config.IsDarkTheme = _isDarkTheme;
+            _config.ShowHidden = _showHidden;
+            _config.Favorites = _favorites.ToList();
+            ConfigStore.Save(_config);
         }
 
         // 主题切换
@@ -211,6 +328,7 @@ namespace PowerSettingsExplorer
             UpdateThemeButtonText();
             UpdateAdminBadge();
             UpdatePermissionBanner();
+            SavePreferences();
         }
 
         // 顶部管理员状态徽章
@@ -353,6 +471,9 @@ namespace PowerSettingsExplorer
 
             ResetDetailPanel();
             await LoadSchemeContentAsync(scheme.Guid);
+            _config.LastSchemeGuid = scheme.Guid.ToString("B");
+            _config.LastSettingGuid = "";
+            SavePreferences();
         }
 
         /// <summary>
@@ -376,6 +497,7 @@ namespace PowerSettingsExplorer
                 && row.IsSetting && row.Setting != null)
             {
                 _currentSubGroupName = row.SubGroupName ?? "";
+                _config.LastSettingGuid = row.Setting.Guid.ToString("B");
                 _ = SelectSettingAsync(row.Setting);
             }
         }
@@ -838,7 +960,7 @@ namespace PowerSettingsExplorer
         /// </summary>
         private static string BuildDefaultDisplay(PowerSetting setting, uint value, string tag)
         {
-            string name = null;
+            string? name = null;
             foreach (var pv in setting.PossibleValues) { if (pv.Value == value) { name = pv.FriendlyName; break; } }
 
             string hex = "0x" + value.ToString("X");
@@ -1022,6 +1144,7 @@ namespace PowerSettingsExplorer
                 return v;
             return fallback;
         }
+
         // ======================================================================
         // 扩展功能：搜索过滤 / 收藏 / 隐藏设置 / 恢复默认 / 复制命令 / 步长对齐 /
         // 跟随系统主题 / 导入差异预览与备份 / 多格式导出
@@ -1075,46 +1198,7 @@ namespace PowerSettingsExplorer
             return false;
         }
 
-        // 收藏：保存到 %APPDATA%\PowerSettingsExplorer\favorites.json
-        private static string FavoritesFilePath
-        {
-            get
-            {
-                string dir = System.IO.Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-                    "PowerSettingsExplorer");
-                return System.IO.Path.Combine(dir, "favorites.json");
-            }
-        }
-
-        private static HashSet<string> LoadFavorites()
-        {
-            var set = new HashSet<string>();
-            try
-            {
-                string path = FavoritesFilePath;
-                if (File.Exists(path))
-                {
-                    var list = JsonSerializer.Deserialize<List<string>>(File.ReadAllText(path));
-                    if (list != null) foreach (var g in list) set.Add(g);
-                }
-            }
-            catch { }
-            return set;
-        }
-
-        private void SaveFavorites()
-        {
-            try
-            {
-                string path = FavoritesFilePath;
-                Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path)!);
-                string json = JsonSerializer.Serialize(new List<string>(_favorites), JsonWriteOptions);
-                File.WriteAllText(path, json, new System.Text.UTF8Encoding(false));
-            }
-            catch { }
-        }
-
+        // 收藏状态查询（收藏集合由 config.json 恢复并在变更时保存）
         private bool IsPinned(Guid g) => _favorites.Contains(g.ToString("B"));
 
         /// <summary>根据搜索词、隐藏开关与收藏，重建左侧列表的行序列。</summary>
@@ -1179,12 +1263,20 @@ namespace PowerSettingsExplorer
             GroupsList.ItemsSource = visible;
         }
 
-        private void SearchBox_TextChanged(object sender, TextChangedEventArgs e) => RefreshListRows();
+        private void SearchBox_TextChanged(object sender, TextChangedEventArgs e)
+        {
+            RefreshListRows();
+            if (!_suppressSearchSave)
+            {
+                _config.SearchText = SearchBox?.Text ?? "";
+            }
+        }
 
         private void ShowHidden_Changed(object sender, RoutedEventArgs e)
         {
             _showHidden = ShowHiddenChk?.IsChecked == true;
             RefreshListRows();
+            SavePreferences();
         }
 
         // 收藏按钮
@@ -1203,7 +1295,7 @@ namespace PowerSettingsExplorer
             string key = _currentSetting.Guid.ToString("B");
             if (_favorites.Contains(key)) _favorites.Remove(key);
             else _favorites.Add(key);
-            SaveFavorites();
+            SavePreferences();
             UpdateFavoriteButton();
             RefreshListRows();
         }
@@ -1234,6 +1326,7 @@ namespace PowerSettingsExplorer
                 WriteAttributesNative(ref sub, ref set, cleared);
                 _showHidden = true;
                 if (ShowHiddenChk != null) ShowHiddenChk.IsChecked = true;
+                SavePreferences();
                 StyledMessageBox.Show(this, "已取消该设置的隐藏属性，重新加载后即可查看。", "完成",
                     MessageBoxButton.OK, MessageBoxImage.Information);
             }
@@ -1640,5 +1733,4 @@ namespace PowerSettingsExplorer
             public uint DcValue { get; set; }
         }
     }
-
 }
