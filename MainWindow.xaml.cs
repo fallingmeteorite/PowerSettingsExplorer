@@ -1451,23 +1451,6 @@ namespace PowerSettingsExplorer
             return $"共 {diffs.Count} 项将发生变化：\n{body}";
         }
 
-        private void PreImportBackup()
-        {
-            try
-            {
-                string dir = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
-                string backupDir = System.IO.Path.Combine(dir, "PowerSettingsExplorer", "backups");
-                Directory.CreateDirectory(backupDir);
-                var snap = CollectExportData();
-                string path = System.IO.Path.Combine(
-                    backupDir,
-                    $"auto_{SanitizeFileName(snap.SchemeName)}_{DateTime.Now:yyyyMMdd_HHmmss}.json");
-                string json = JsonSerializer.Serialize(snap, JsonWriteOptions);
-                File.WriteAllText(path, json, new System.Text.UTF8Encoding(false));
-            }
-            catch { }
-        }
-
         // 多格式导出
         private static string BuildIniExport(SettingsExport data)
         {
@@ -1610,8 +1593,6 @@ namespace PowerSettingsExplorer
                 + $"快照来源方案：{data.SchemeName}\n导入前会自动备份当前全部设置。\n\n是否继续？",
                 "确认导入", MessageBoxButton.YesNo, MessageBoxImage.Question);
             if (confirm != MessageBoxResult.Yes) return;
-
-            try { PreImportBackup(); } catch { }
 
             try
             {
