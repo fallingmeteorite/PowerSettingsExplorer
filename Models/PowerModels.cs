@@ -1,6 +1,4 @@
-using System;
 using System.Collections.ObjectModel;
-using System.Text.RegularExpressions;
 
 namespace PowerSettingsExplorer.Models
 {

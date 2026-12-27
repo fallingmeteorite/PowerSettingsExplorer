@@ -6,7 +6,10 @@
         MinWidth="900" MinHeight="560"
         WindowStartupLocation="CenterScreen"
         Background="{DynamicResource WindowBg}"
-        FontFamily="Segoe UI, Microsoft YaHei UI">
+        FontFamily="Segoe UI, Microsoft YaHei UI"
+        TextOptions.TextFormattingMode="Ideal"
+        TextOptions.TextRenderingMode="ClearType"
+        UseLayoutRounding="True">
 
     <!-- 资源区 -->
     <Window.Resources>
@@ -14,24 +17,30 @@
         <!-- 布尔 -> 可见性 转换器（列表分组/设置项行的显隐切换） -->
         <BooleanToVisibilityConverter x:Key="BoolToVis"/>
 
+        <!-- 全局圆角/阴影尺寸令牌：便于统一微调 -->
+        <CornerRadius x:Key="CardRadius">12</CornerRadius>
+        <CornerRadius x:Key="ChipRadius">6</CornerRadius>
+
+        <!-- 卡片阴影：柔和的一层投影，营造层次 -->
+        <DropShadowEffect x:Key="CardShadow" BlurRadius="16" ShadowDepth="1.5"
+                          Direction="270" Opacity="0.10" Color="#0F172A"/>
+        <DropShadowEffect x:Key="ButtonShadow" BlurRadius="10" ShadowDepth="1.5"
+                          Direction="270" Opacity="0.28" Color="#000000"/>
+        <DropShadowEffect x:Key="PopupShadow" BlurRadius="14" ShadowDepth="2"
+                          Direction="270" Opacity="0.18" Color="#0F172A"/>
+
         <!-- 可选中文字：只读但可选中复制的 TextBox 样式 -->
         <Style x:Key="SelectableText" TargetType="TextBox">
-            <!-- 只读且允许显示光标 -->
             <Setter Property="IsReadOnly" Value="True"/>
             <Setter Property="IsReadOnlyCaretVisible" Value="True"/>
-            <!-- 透明背景与无边框，使其外观接近普通文本 -->
             <Setter Property="Background" Value="Transparent"/>
             <Setter Property="BorderThickness" Value="0"/>
             <Setter Property="Padding" Value="0"/>
             <Setter Property="Margin" Value="0"/>
-            <!-- 文本选择时显示 I 型光标 -->
             <Setter Property="Cursor" Value="IBeam"/>
-            <!-- 自动换行 -->
             <Setter Property="TextWrapping" Value="Wrap"/>
-            <!-- 不参与 Tab 焦点导航 -->
             <Setter Property="IsTabStop" Value="False"/>
             <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
-            <!-- 自定义模板，仅保留内容宿主 -->
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="TextBox">
@@ -60,7 +69,6 @@
             <Setter Property="Padding" Value="0"/>
             <Setter Property="Margin" Value="0"/>
             <Setter Property="Cursor" Value="IBeam"/>
-            <!-- 不换行，超出显示省略号 -->
             <Setter Property="TextWrapping" Value="NoWrap"/>
             <Setter Property="IsTabStop" Value="False"/>
             <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
@@ -68,7 +76,6 @@
                 <Setter.Value>
                     <ControlTemplate TargetType="TextBox">
                         <Grid>
-                            <!-- 非聚焦时显示截断文本的 TextBlock -->
                             <TextBlock x:Name="Display"
                                        Text="{TemplateBinding Text}"
                                        Foreground="{TemplateBinding Foreground}"
@@ -78,7 +85,6 @@
                                        VerticalAlignment="Center"
                                        TextWrapping="NoWrap"
                                        TextTrimming="CharacterEllipsis"/>
-                            <!-- 聚焦时显示的内容宿主，用于选择文本 -->
                             <ScrollViewer x:Name="PART_ContentHost"
                                           Background="Transparent"
                                           Focusable="False"
@@ -87,7 +93,6 @@
                                           Visibility="Collapsed"/>
                         </Grid>
                         <ControlTemplate.Triggers>
-                            <!-- 获得键盘焦点时切换到可编辑内容宿主 -->
                             <Trigger Property="IsKeyboardFocused" Value="True">
                                 <Setter TargetName="Display" Property="Visibility" Value="Collapsed"/>
                                 <Setter TargetName="PART_ContentHost" Property="Visibility" Value="Visible"/>
@@ -98,25 +103,80 @@
             </Setter>
         </Style>
 
-        <!-- 卡片：统一圆角、背景、边框与内边距 -->
+        <!-- 卡片：统一圆角、背景、边框、内边距与柔和阴影 -->
         <Style x:Key="CardStyle" TargetType="Border">
             <Setter Property="Background" Value="{DynamicResource PanelBg}"/>
-            <Setter Property="CornerRadius" Value="10"/>
+            <Setter Property="CornerRadius" Value="{StaticResource CardRadius}"/>
             <Setter Property="BorderBrush" Value="{DynamicResource CardBorder}"/>
             <Setter Property="BorderThickness" Value="1"/>
-            <Setter Property="Padding" Value="18"/>
+            <Setter Property="Padding" Value="20"/>
+            <Setter Property="Effect" Value="{StaticResource CardShadow}"/>
         </Style>
 
-        <!-- 扁平按钮模板：圆角边框 + 居中内容 -->
+        <!-- 卡片标题左侧的强调小竖条 -->
+        <Style x:Key="SectionTick" TargetType="Border">
+            <Setter Property="Width" Value="3"/>
+            <Setter Property="Height" Value="14"/>
+            <Setter Property="CornerRadius" Value="1.5"/>
+            <Setter Property="Background" Value="{DynamicResource Accent}"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="Margin" Value="0,0,8,0"/>
+        </Style>
+
+        <!-- 扁平按钮模板：圆角边框 + 居中内容 + 按下反馈 -->
         <ControlTemplate x:Key="FlatButtonTemplate" TargetType="Button">
-            <Border Background="{TemplateBinding Background}"
+            <Border x:Name="bd"
+                    Background="{TemplateBinding Background}"
                     BorderBrush="{TemplateBinding BorderBrush}"
                     BorderThickness="{TemplateBinding BorderThickness}"
-                    CornerRadius="6"
+                    CornerRadius="7"
                     Padding="{TemplateBinding Padding}">
                 <ContentPresenter HorizontalAlignment="Center"
                                   VerticalAlignment="Center"/>
             </Border>
+            <ControlTemplate.Triggers>
+                <!-- 按下时轻微下沉，增强点击手感 -->
+                <Trigger Property="IsPressed" Value="True">
+                    <Setter TargetName="bd" Property="RenderTransform">
+                        <Setter.Value>
+                            <TranslateTransform Y="1"/>
+                        </Setter.Value>
+                    </Setter>
+                </Trigger>
+            </ControlTemplate.Triggers>
+        </ControlTemplate>
+
+        <!-- 主按钮模板：强调色 + 投影 + 悬停加深 + 按下下沉 -->
+        <ControlTemplate x:Key="PrimaryButtonTemplate" TargetType="Button">
+            <Border x:Name="bd"
+                    Background="{TemplateBinding Background}"
+                    BorderBrush="{TemplateBinding BorderBrush}"
+                    BorderThickness="{TemplateBinding BorderThickness}"
+                    CornerRadius="8"
+                    Padding="{TemplateBinding Padding}">
+                <Border.Effect>
+                    <DropShadowEffect BlurRadius="12" ShadowDepth="2" Direction="270"
+                                      Opacity="0.30" Color="#000000"/>
+                </Border.Effect>
+                <ContentPresenter HorizontalAlignment="Center"
+                                  VerticalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter TargetName="bd" Property="Background" Value="{DynamicResource AccentHover}"/>
+                </Trigger>
+                <Trigger Property="IsPressed" Value="True">
+                    <Setter TargetName="bd" Property="RenderTransform">
+                        <Setter.Value>
+                            <TranslateTransform Y="1"/>
+                        </Setter.Value>
+                    </Setter>
+                    <Setter TargetName="bd" Property="Opacity" Value="0.92"/>
+                </Trigger>
+                <Trigger Property="IsEnabled" Value="False">
+                    <Setter TargetName="bd" Property="Opacity" Value="0.5"/>
+                </Trigger>
+            </ControlTemplate.Triggers>
         </ControlTemplate>
 
         <!-- 主按钮样式：强调色背景、白色文字 -->
@@ -124,17 +184,12 @@
             <Setter Property="Background" Value="{DynamicResource Accent}"/>
             <Setter Property="Foreground" Value="White"/>
             <Setter Property="BorderThickness" Value="0"/>
-            <Setter Property="Padding" Value="18,8"/>
+            <Setter Property="Padding" Value="18,9"/>
             <Setter Property="FontSize" Value="13"/>
             <Setter Property="FontWeight" Value="SemiBold"/>
             <Setter Property="Cursor" Value="Hand"/>
-            <Setter Property="Template" Value="{StaticResource FlatButtonTemplate}"/>
-            <Style.Triggers>
-                <!-- 悬停时使用更深的强调色 -->
-                <Trigger Property="IsMouseOver" Value="True">
-                    <Setter Property="Background" Value="{DynamicResource AccentHover}"/>
-                </Trigger>
-            </Style.Triggers>
+            <Setter Property="SnapsToDevicePixels" Value="True"/>
+            <Setter Property="Template" Value="{StaticResource PrimaryButtonTemplate}"/>
         </Style>
 
         <!-- 次按钮样式：浅色背景与边框 -->
@@ -143,12 +198,12 @@
             <Setter Property="Foreground" Value="{DynamicResource SecondaryBtnFg}"/>
             <Setter Property="BorderBrush" Value="{DynamicResource SecondaryBtnBorder}"/>
             <Setter Property="BorderThickness" Value="1"/>
-            <Setter Property="Padding" Value="18,8"/>
+            <Setter Property="Padding" Value="14,8"/>
             <Setter Property="FontSize" Value="13"/>
             <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="SnapsToDevicePixels" Value="True"/>
             <Setter Property="Template" Value="{StaticResource FlatButtonTemplate}"/>
             <Style.Triggers>
-                <!-- 悬停时背景与边框变深 -->
                 <Trigger Property="IsMouseOver" Value="True">
                     <Setter Property="Background" Value="{DynamicResource SecondaryBtnHoverBg}"/>
                     <Setter Property="BorderBrush" Value="{DynamicResource SecondaryBtnHoverBorder}"/>
@@ -167,17 +222,15 @@
                     <ControlTemplate TargetType="ComboBoxItem">
                         <Border x:Name="Bd"
                                 Background="{TemplateBinding Background}"
-                                CornerRadius="5"
+                                CornerRadius="6"
                                 Padding="{TemplateBinding Padding}"
-                                Margin="3,1">
+                                Margin="4,2">
                             <ContentPresenter VerticalAlignment="Center"/>
                         </Border>
                         <ControlTemplate.Triggers>
-                            <!-- 高亮（鼠标悬停）时改变背景 -->
                             <Trigger Property="IsHighlighted" Value="True">
                                 <Setter TargetName="Bd" Property="Background" Value="{DynamicResource ComboItemHover}"/>
                             </Trigger>
-                            <!-- 选中时使用强调色背景与文字 -->
                             <Trigger Property="IsSelected" Value="True">
                                 <Setter TargetName="Bd" Property="Background" Value="{DynamicResource ComboItemSel}"/>
                                 <Setter Property="Foreground" Value="{DynamicResource AccentText}"/>
@@ -197,7 +250,7 @@
             <Setter Property="BorderThickness" Value="1"/>
             <Setter Property="Padding" Value="10,0"/>
             <Setter Property="FontSize" Value="13"/>
-            <Setter Property="MinHeight" Value="36"/>
+            <Setter Property="MinHeight" Value="38"/>
             <Setter Property="VerticalContentAlignment" Value="Center"/>
             <Setter Property="ItemContainerStyle" Value="{StaticResource ModernComboBoxItem}"/>
             <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled"/>
@@ -205,7 +258,6 @@
                 <Setter.Value>
                     <ControlTemplate TargetType="ComboBox">
                         <Grid>
-                            <!-- 下拉切换按钮，承载边框与箭头 -->
                             <ToggleButton Focusable="False"
                                           ClickMode="Press"
                                           IsChecked="{Binding IsDropDownOpen, Mode=TwoWay,
@@ -219,24 +271,21 @@
                                                 Background="{TemplateBinding Background}"
                                                 BorderBrush="{TemplateBinding BorderBrush}"
                                                 BorderThickness="{TemplateBinding BorderThickness}"
-                                                CornerRadius="6">
-                                            <!-- 下拉箭头 -->
+                                                CornerRadius="8">
                                             <Path HorizontalAlignment="Right"
                                                   VerticalAlignment="Center"
-                                                  Margin="0,0,10,0"
+                                                  Margin="0,0,12,0"
                                                   Data="M0,0 L4,4 L8,0"
                                                   Stroke="{DynamicResource ComboArrow}"
-                                                  StrokeThickness="1.5"
+                                                  StrokeThickness="1.6"
                                                   StrokeStartLineCap="Round"
                                                   StrokeEndLineCap="Round"
                                                   StrokeLineJoin="Round"/>
                                         </Border>
                                         <ControlTemplate.Triggers>
-                                            <!-- 悬停时背景变化 -->
                                             <Trigger Property="IsMouseOver" Value="True">
                                                 <Setter TargetName="Bd" Property="Background" Value="{DynamicResource ComboHoverBg}"/>
                                             </Trigger>
-                                            <!-- 展开时边框高亮 -->
                                             <Trigger Property="IsChecked" Value="True">
                                                 <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Accent}"/>
                                             </Trigger>
@@ -245,16 +294,14 @@
                                 </ToggleButton.Template>
                             </ToggleButton>
 
-                            <!-- 当前选中项的内容呈现 -->
                             <ContentPresenter IsHitTestVisible="False"
                                               Content="{TemplateBinding SelectionBoxItem}"
                                               ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"
-                                              Margin="10,0,30,0"
+                                              Margin="12,0,32,0"
                                               VerticalAlignment="Center"
                                               HorizontalAlignment="Left"
                                               TextElement.Foreground="{DynamicResource TextBody}"/>
 
-                            <!-- 下拉弹层 -->
                             <Popup IsOpen="{TemplateBinding IsDropDownOpen}"
                                    Placement="Bottom"
                                    AllowsTransparency="True"
@@ -263,19 +310,12 @@
                                 <Border Background="{DynamicResource PopupBg}"
                                         BorderBrush="{DynamicResource PopupBorder}"
                                         BorderThickness="1"
-                                        CornerRadius="8"
-                                        Margin="0,5,6,6"
-                                        Padding="0,3"
+                                        CornerRadius="10"
+                                        Margin="0,6,6,6"
+                                        Padding="0,4"
                                         MinWidth="{TemplateBinding ActualWidth}"
-                                        MaxHeight="{TemplateBinding MaxDropDownHeight}">
-                                    <!-- 弹层阴影 -->
-                                    <Border.Effect>
-                                        <DropShadowEffect BlurRadius="12"
-                                                          ShadowDepth="2"
-                                                          Direction="270"
-                                                          Opacity="0.16"
-                                                          Color="#0F172A"/>
-                                    </Border.Effect>
+                                        MaxHeight="{TemplateBinding MaxDropDownHeight}"
+                                        Effect="{StaticResource PopupShadow}">
                                     <ScrollViewer VerticalScrollBarVisibility="Auto">
                                         <ItemsPresenter/>
                                     </ScrollViewer>
@@ -283,7 +323,6 @@
                             </Popup>
                         </Grid>
                         <ControlTemplate.Triggers>
-                            <!-- 禁用时降低不透明度 -->
                             <Trigger Property="IsEnabled" Value="False">
                                 <Setter Property="Opacity" Value="0.5"/>
                             </Trigger>
@@ -298,9 +337,9 @@
             <Setter Property="Background" Value="{DynamicResource AccentSoft}"/>
             <Setter Property="BorderBrush" Value="{DynamicResource AccentSoftBorder}"/>
             <Setter Property="BorderThickness" Value="1"/>
-            <Setter Property="CornerRadius" Value="6"/>
-            <Setter Property="Padding" Value="10,7"/>
-            <Setter Property="Margin" Value="0,0,0,5"/>
+            <Setter Property="CornerRadius" Value="7"/>
+            <Setter Property="Padding" Value="11,8"/>
+            <Setter Property="Margin" Value="0,0,0,6"/>
         </Style>
 
         <!-- 设置项卡片样式：可点击项，悬停时高亮 -->
@@ -308,12 +347,11 @@
             <Setter Property="Background" Value="{DynamicResource PanelBg}"/>
             <Setter Property="BorderBrush" Value="{DynamicResource CardBorder}"/>
             <Setter Property="BorderThickness" Value="1"/>
-            <Setter Property="CornerRadius" Value="6"/>
-            <Setter Property="Padding" Value="10,8"/>
-            <Setter Property="Margin" Value="0,0,0,4"/>
+            <Setter Property="CornerRadius" Value="7"/>
+            <Setter Property="Padding" Value="11,9"/>
+            <Setter Property="Margin" Value="0,0,0,5"/>
             <Setter Property="Cursor" Value="Hand"/>
             <Style.Triggers>
-                <!-- 鼠标悬停时改变背景与边框 -->
                 <Trigger Property="IsMouseOver" Value="True">
                     <Setter Property="Background" Value="{DynamicResource ItemHoverBg}"/>
                     <Setter Property="BorderBrush" Value="{DynamicResource ItemHoverBorder}"/>
@@ -335,11 +373,9 @@
             </Style.Triggers>
         </Style>
 
-        <!-- ListBox 行容器：去掉系统默认选中蓝底，选中效果交由上面的行样式处理；
+        <!-- ListBox 行容器：去掉系统默认选中蓝底，改由左侧强调色指示条 + 行样式表达选中；
              分组标题行不可用（IsEnabled=false），键盘上下键会自动跳过它们 -->
         <Style x:Key="SettingListBoxItem" TargetType="ListBoxItem">
-            <!-- 关闭系统键盘焦点虚线框：其按整行边界绘制、与带左边距的卡片错位；
-                 选中区分已交由强调色高亮样式处理，无需焦点矩形 -->
             <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
             <Setter Property="IsEnabled" Value="{Binding IsSetting}"/>
             <Setter Property="Padding" Value="0"/>
@@ -349,8 +385,25 @@
                 <Setter.Value>
                     <ControlTemplate TargetType="ListBoxItem">
                         <Border Background="Transparent">
-                            <ContentPresenter HorizontalAlignment="Stretch"/>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <!-- 选中指示条：仅当该行被选中时显示，形成清晰的当前项标识 -->
+                                <Border x:Name="SelBar" Width="3" Margin="2,4,0,4"
+                                        CornerRadius="2" VerticalAlignment="Stretch"
+                                        Background="{DynamicResource Accent}"
+                                        Visibility="Collapsed"/>
+                                <ContentPresenter Grid.Column="1" HorizontalAlignment="Stretch"/>
+                            </Grid>
                         </Border>
+                        <ControlTemplate.Triggers>
+                            <DataTrigger Binding="{Binding IsSelected, RelativeSource={RelativeSource TemplatedParent}}"
+                                         Value="True">
+                                <Setter TargetName="SelBar" Property="Visibility" Value="Visible"/>
+                            </DataTrigger>
+                        </ControlTemplate.Triggers>
                     </ControlTemplate>
                 </Setter.Value>
             </Setter>
@@ -365,24 +418,25 @@
             <RowDefinition Height="*"/>
         </Grid.RowDefinitions>
 
-        <!-- 顶部状态栏：管理员徽章 + 主题切换 -->
+        <!-- 顶部状态栏：管理员徽章 + 导出/导入 + 主题切换 -->
         <Border Grid.Row="0"
                 Background="{DynamicResource StatusBarBg}"
                 BorderBrush="{DynamicResource BorderColor}"
                 BorderThickness="0,0,0,1"
-                Padding="16,8">
+                Padding="18,10">
             <DockPanel LastChildFill="False">
                 <!-- 左侧：管理员状态徽章 -->
                 <Border x:Name="AdminBadge"
                         DockPanel.Dock="Left"
-                        CornerRadius="12"
-                        Padding="12,4"
+                        CornerRadius="13"
+                        Padding="12,5"
                         Background="{DynamicResource PermAdminBg}">
                     <TextBox x:Name="AdminBadgeText"
                              Style="{StaticResource SelectableTextSingle}"
                              FontSize="12"
                              FontWeight="SemiBold"
                              Foreground="{DynamicResource PermAdminFg}"
+                             VerticalAlignment="Center"
                              Text="检测中..."/>
                 </Border>
 
@@ -390,10 +444,30 @@
                 <Button x:Name="ThemeToggleBtn"
                         DockPanel.Dock="Right"
                         Style="{StaticResource SecondaryButton}"
-                        Padding="14,6"
+                        Padding="14,7"
                         FontSize="12"
                         Content="🌙 暗色"
                         Click="ThemeToggleBtn_Click"/>
+
+                <!-- 右侧：导入设置（先于导出停靠，视觉上位于导出左侧） -->
+                <Button x:Name="ImportBtn"
+                        DockPanel.Dock="Right"
+                        Style="{StaticResource SecondaryButton}"
+                        Padding="14,7"
+                        FontSize="12"
+                        Margin="0,0,10,0"
+                        Content="导入设置"
+                        Click="ImportBtn_Click"/>
+
+                <!-- 右侧：导出设置（位于主题按钮左侧） -->
+                <Button x:Name="ExportBtn"
+                        DockPanel.Dock="Right"
+                        Style="{StaticResource SecondaryButton}"
+                        Padding="14,7"
+                        FontSize="12"
+                        Margin="0,0,8,0"
+                        Content="导出设置"
+                        Click="ExportBtn_Click"/>
             </DockPanel>
         </Border>
 
@@ -413,14 +487,18 @@
 
                     <!-- 标题栏 -->
                     <Border DockPanel.Dock="Top"
-                            Padding="18,16"
+                            Padding="20,18"
                             Background="{DynamicResource HeaderBg}">
                         <StackPanel Orientation="Horizontal">
-                            <TextBlock Text="⚡"
-                                       FontSize="18"
-                                       Foreground="{DynamicResource HeaderAccent}"
-                                       VerticalAlignment="Center"
-                                       Margin="0,0,8,0"/>
+                            <Border Width="30" Height="30" CornerRadius="8"
+                                    Background="{DynamicResource AccentSoft}"
+                                    VerticalAlignment="Center" Margin="0,0,10,0">
+                                <TextBlock Text="⚡"
+                                           FontSize="16"
+                                           Foreground="{DynamicResource HeaderAccent}"
+                                           HorizontalAlignment="Center"
+                                           VerticalAlignment="Center"/>
+                            </Border>
                             <TextBlock Text="电源设置浏览器"
                                        FontSize="15"
                                        FontWeight="SemiBold"
@@ -431,7 +509,7 @@
 
                     <!-- 当前方案选择区 -->
                     <Border DockPanel.Dock="Top"
-                            Padding="16,12"
+                            Padding="18,14"
                             Background="{DynamicResource SubPanelBg}"
                             BorderBrush="{DynamicResource BorderColor}"
                             BorderThickness="0,0,0,1">
@@ -439,22 +517,54 @@
                             <TextBox Text="电源计划"
                                      Style="{StaticResource SelectableTextSingle}"
                                      FontSize="11"
+                                     FontWeight="SemiBold"
                                      Foreground="{DynamicResource TextMuted}"/>
                             <ComboBox x:Name="SchemeCombo"
                                       Style="{StaticResource ModernComboBox}"
-                                      Margin="0,6,0,0"
+                                      Margin="0,7,0,0"
                                       DisplayMemberPath="FriendlyName"
                                       SelectionChanged="SchemeCombo_SelectionChanged"/>
                             <TextBox x:Name="ActiveSchemeText"
                                      Style="{StaticResource SelectableTextSingle}"
                                      FontSize="11"
                                      Foreground="{DynamicResource TextMuted}"
-                                     Margin="0,6,0,0"
+                                     Margin="0,7,0,0"
                                      Text="正在加载..."/>
                         </StackPanel>
                     </Border>
 
-                    <!-- 分组与设置项列表：支持上下方向键在设置项间移动，选中项高亮区分 -->
+                    <!-- 搜索与隐藏项开关 -->
+                    <Border DockPanel.Dock="Top"
+                            Padding="18,12"
+                            Background="{DynamicResource SubPanelBg}"
+                            BorderBrush="{DynamicResource BorderColor}"
+                            BorderThickness="0,0,0,1">
+                        <StackPanel>
+                            <TextBox Text="搜索"
+                                     Style="{StaticResource SelectableTextSingle}"
+                                     FontSize="11"
+                                     FontWeight="SemiBold"
+                                     Foreground="{DynamicResource TextMuted}"/>
+                            <TextBox x:Name="SearchBox"
+                                     FontSize="13"
+                                     Padding="8,7"
+                                     Margin="0,5,0,0"
+                                     VerticalContentAlignment="Center"
+                                     BorderBrush="{DynamicResource ComboBorder}"
+                                     Background="{DynamicResource PanelBg}"
+                                     Foreground="{DynamicResource TextBody}"
+                                     TextChanged="SearchBox_TextChanged"/>
+                            <CheckBox x:Name="ShowHiddenChk"
+                                      Margin="0,10,0,0"
+                                      FontSize="12"
+                                      Foreground="{DynamicResource TextBody}"
+                                      Content="显示隐藏的设置项"
+                                      Checked="ShowHidden_Changed"
+                                      Unchecked="ShowHidden_Changed"/>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- 分组与设置项列表：支持上下方向键在设置项间移动，选中项以强调色指示条区分 -->
                     <ListBox x:Name="GroupsList"
                              Margin="12"
                              Background="Transparent"
@@ -488,7 +598,7 @@
 
                                     <!-- 设置项行（可选，选中高亮） -->
                                     <Border Style="{StaticResource SettingItemSelectable}"
-                                            Margin="10,0,0,4"
+                                            Margin="10,0,0,5"
                                             Visibility="{Binding IsSettingVisible, Converter={StaticResource BoolToVis}}">
                                         <TextBlock Text="{Binding Setting.FriendlyName}"
                                                    FontSize="12.5"
@@ -512,20 +622,23 @@
                 <StackPanel x:Name="EmptyState"
                             VerticalAlignment="Center"
                             HorizontalAlignment="Center">
-                    <Border Width="72" Height="72"
+                    <Border Width="86" Height="86"
+                            CornerRadius="43"
+                            BorderThickness="1.5"
+                            BorderBrush="{DynamicResource EmptyIconBg}"
                             Background="{DynamicResource EmptyIconBg}"
-                            CornerRadius="36"
                             HorizontalAlignment="Center">
                         <TextBlock Text="⚙"
-                                   FontSize="34"
+                                   FontSize="38"
                                    Foreground="{DynamicResource EmptyIconFg}"
                                    HorizontalAlignment="Center"
                                    VerticalAlignment="Center"/>
                     </Border>
                     <TextBlock Text="选择左侧的设置以查看详情"
                                FontSize="14"
+                               FontWeight="Medium"
                                Foreground="{DynamicResource EmptyText}"
-                               Margin="0,16,0,0"
+                               Margin="0,18,0,0"
                                HorizontalAlignment="Center"/>
                 </StackPanel>
 
@@ -536,21 +649,37 @@
                     <StackPanel Margin="24">
 
                         <!-- 标题卡片：名称、描述与 GUID 信息 -->
-                        <Border Style="{StaticResource CardStyle}" Margin="0,0,0,14">
+                        <Border Style="{StaticResource CardStyle}" Margin="0,0,0,16">
                             <StackPanel>
                                 <TextBox x:Name="SettingNameText"
                                          Style="{StaticResource SelectableText}"
-                                         FontSize="19"
-                                         FontWeight="SemiBold"
+                                         FontSize="20"
+                                         FontWeight="Bold"
                                          Foreground="{DynamicResource TextPrimary}"/>
                                 <TextBox x:Name="SettingDescriptionText"
                                          Style="{StaticResource SelectableText}"
                                          FontSize="13"
                                          Foreground="{DynamicResource TextSecondary}"
-                                         Margin="0,7,0,0"/>
+                                         Margin="0,8,0,0"/>
+
+                                <!-- 子组名称 -->
+                                <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
+                                    <TextBox Text="子组："
+                                             Style="{StaticResource SelectableTextSingle}"
+                                             FontSize="12"
+                                             Foreground="{DynamicResource TextMuted}"
+                                             VerticalAlignment="Center"/>
+                                    <TextBox x:Name="SubGroupNameText"
+                                             Style="{StaticResource SelectableTrimmingTextBox}"
+                                             FontSize="12"
+                                             FontWeight="Medium"
+                                             Foreground="{DynamicResource TextLabel}"
+                                             VerticalAlignment="Center"
+                                             MaxWidth="560"/>
+                                </StackPanel>
 
                                 <!-- GUID 信息区 -->
-                                <StackPanel Margin="0,12,0,0">
+                                <StackPanel Margin="0,14,0,0">
                                     <StackPanel Orientation="Horizontal">
                                         <TextBox Text="设置 GUID："
                                                  Style="{StaticResource SelectableTextSingle}"
@@ -590,19 +719,69 @@
                                                  Foreground="{DynamicResource TextLabel}"
                                                  VerticalAlignment="Center"/>
                                     </StackPanel>
+
+                                    <!-- 方案默认值（powercfg defaults 对应） -->
+                                    <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
+                                        <TextBox Text="方案默认值："
+                                                 Style="{StaticResource SelectableTextSingle}"
+                                                 FontSize="12"
+                                                 Foreground="{DynamicResource TextMuted}"
+                                                 VerticalAlignment="Center"/>
+                                        <TextBox x:Name="DefaultInfoText"
+                                                 Style="{StaticResource SelectableTrimmingTextBox}"
+                                                 FontSize="12"
+                                                 Foreground="{DynamicResource TextLabel}"
+                                                 VerticalAlignment="Center"
+                                                 MaxWidth="560"/>
+                                    </StackPanel>
+
+                                    <!-- 属性 -->
+                                    <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
+                                        <TextBox Text="属性："
+                                                 Style="{StaticResource SelectableTextSingle}"
+                                                 FontSize="12"
+                                                 Foreground="{DynamicResource TextMuted}"
+                                                 VerticalAlignment="Center"/>
+                                        <TextBox x:Name="AttributesText"
+                                                 Style="{StaticResource SelectableTrimmingTextBox}"
+                                                 FontSize="12"
+                                                 Foreground="{DynamicResource TextLabel}"
+                                                 VerticalAlignment="Center"
+                                                 MaxWidth="560"/>
+                                    </StackPanel>
+                                </StackPanel>
+
+                                <!-- 收藏 / 取消隐藏 -->
+                                <StackPanel Orientation="Horizontal" Margin="0,16,0,0">
+                                    <Button x:Name="FavoriteBtn"
+                                            Style="{StaticResource SecondaryButton}"
+                                            Padding="12,6"
+                                            FontSize="12"
+                                            Margin="0,0,10,0"
+                                            Content="☆ 收藏"
+                                            Click="FavoriteBtn_Click"/>
+                                    <Button x:Name="UnhideBtn"
+                                            Style="{StaticResource SecondaryButton}"
+                                            Padding="12,6"
+                                            FontSize="12"
+                                            Content="取消隐藏"
+                                            Click="UnhideBtn_Click"/>
                                 </StackPanel>
                             </StackPanel>
                         </Border>
 
                         <!-- 当前值卡片：AC/DC 值编辑与操作按钮 -->
-                        <Border Style="{StaticResource CardStyle}" Margin="0,0,0,14">
+                        <Border Style="{StaticResource CardStyle}" Margin="0,0,0,16">
                             <StackPanel>
-                                <TextBox Text="当前值"
-                                         Style="{StaticResource SelectableTextSingle}"
-                                         FontSize="14"
-                                         FontWeight="SemiBold"
-                                         Foreground="{DynamicResource TextPrimary}"
-                                         Margin="0,0,0,14"/>
+                                <StackPanel Orientation="Horizontal" Margin="0,0,0,16">
+                                    <Border Style="{StaticResource SectionTick}"/>
+                                    <TextBox Text="当前值"
+                                             Style="{StaticResource SelectableTextSingle}"
+                                             FontSize="14"
+                                             FontWeight="SemiBold"
+                                             Foreground="{DynamicResource TextPrimary}"
+                                             VerticalAlignment="Center"/>
+                                </StackPanel>
 
                                 <!-- AC 值设置 -->
                                 <Grid Margin="0,0,0,14">
@@ -632,7 +811,7 @@
                                             <TextBox x:Name="AcRangeBox"
                                                      VerticalContentAlignment="Center"
                                                      FontSize="13"
-                                                     Padding="6,4"
+                                                     Padding="8,7"
                                                      BorderBrush="{DynamicResource ComboBorder}"
                                                      Background="{DynamicResource PanelBg}"
                                                      Foreground="{DynamicResource TextBody}"
@@ -684,7 +863,7 @@
                                             <TextBox x:Name="DcRangeBox"
                                                      VerticalContentAlignment="Center"
                                                      FontSize="13"
-                                                     Padding="6,4"
+                                                     Padding="8,7"
                                                      BorderBrush="{DynamicResource ComboBorder}"
                                                      Background="{DynamicResource PanelBg}"
                                                      Foreground="{DynamicResource TextBody}"
@@ -711,7 +890,17 @@
                                 <!-- 操作按钮区 -->
                                 <StackPanel Orientation="Horizontal"
                                             HorizontalAlignment="Right"
-                                            Margin="0,18,0,0">
+                                            Margin="0,20,0,0">
+                                    <Button x:Name="CopyCmdBtn"
+                                            Content="复制命令"
+                                            Style="{StaticResource SecondaryButton}"
+                                            Margin="0,0,10,0"
+                                            Click="CopyCmdBtn_Click"/>
+                                    <Button x:Name="RestoreDefaultBtn"
+                                            Content="恢复默认"
+                                            Style="{StaticResource SecondaryButton}"
+                                            Margin="0,0,10,0"
+                                            Click="RestoreDefaultBtn_Click"/>
                                     <Button Content="刷新"
                                             Style="{StaticResource SecondaryButton}"
                                             Margin="0,0,10,0"
@@ -726,20 +915,23 @@
                         <!-- 可能值 / 范围卡片 -->
                         <Border Style="{StaticResource CardStyle}">
                             <StackPanel>
-                                <TextBox x:Name="PossibleValuesHeader"
-                                         Text="可能的值"
-                                         Style="{StaticResource SelectableTextSingle}"
-                                         FontSize="14"
-                                         FontWeight="SemiBold"
-                                         Foreground="{DynamicResource TextPrimary}"
-                                         Margin="0,0,0,12"/>
+                                <StackPanel Orientation="Horizontal" Margin="0,0,0,14">
+                                    <Border Style="{StaticResource SectionTick}"/>
+                                    <TextBox x:Name="PossibleValuesHeader"
+                                             Text="可能的值"
+                                             Style="{StaticResource SelectableTextSingle}"
+                                             FontSize="14"
+                                             FontWeight="SemiBold"
+                                             Foreground="{DynamicResource TextPrimary}"
+                                             VerticalAlignment="Center"/>
+                                </StackPanel>
 
                                 <!-- 范围值显示面板 -->
                                 <Border x:Name="RangeDisplayPanel"
                                         Background="{DynamicResource RangeBg}"
                                         BorderBrush="{DynamicResource RangeBorder}"
                                         BorderThickness="1"
-                                        CornerRadius="6"
+                                        CornerRadius="8"
                                         Padding="14,10"
                                         Visibility="Collapsed">
                                     <StackPanel Orientation="Horizontal">
@@ -757,43 +949,57 @@
                                 </Border>
 
                                 <!-- 离散可能值列表 -->
-                                <ItemsControl x:Name="PossibleValuesList">
+                                <ItemsControl x:Name="PossibleValuesList" AlternationCount="9999">
                                     <ItemsControl.ItemTemplate>
                                         <DataTemplate>
                                             <Border Background="{DynamicResource ValueItemBg}"
                                                     BorderBrush="{DynamicResource ValueItemBorder}"
                                                     BorderThickness="1"
-                                                    CornerRadius="6"
-                                                    Padding="10,8"
-                                                    Margin="0,0,0,6">
+                                                    CornerRadius="8"
+                                                    Padding="12,9"
+                                                    Margin="0,0,0,7">
                                                 <Grid>
                                                     <Grid.ColumnDefinitions>
                                                         <ColumnDefinition Width="Auto"/>
                                                         <ColumnDefinition Width="Auto"/>
+                                                        <ColumnDefinition Width="Auto"/>
                                                         <ColumnDefinition Width="*"/>
                                                     </Grid.ColumnDefinitions>
-                                                    <!-- 数值徽章 -->
+                                                    <!-- 序号徽章（index） -->
                                                     <Border Background="{DynamicResource BadgeBg}"
-                                                            CornerRadius="4"
-                                                            Padding="6,2"
+                                                            CornerRadius="5"
+                                                            Padding="7,3"
+                                                            Margin="0,0,8,0"
+                                                            VerticalAlignment="Center">
+                                                        <TextBlock Text="{Binding RelativeSource={RelativeSource AncestorType={x:Type ContentPresenter}}, Path=(ItemsControl.AlternationIndex)}"
+                                                                   FontSize="11"
+                                                                   FontWeight="SemiBold"
+                                                                   Foreground="{DynamicResource BadgeText}"/>
+                                                    </Border>
+                                                    <!-- 十六进制数值徽章 -->
+                                                    <Border Grid.Column="1"
+                                                            Background="{DynamicResource BadgeBg}"
+                                                            CornerRadius="5"
+                                                            Padding="7,3"
                                                             Margin="0,0,10,0"
                                                             VerticalAlignment="Center">
-                                                        <TextBlock Text="{Binding Value}"
+                                                        <TextBlock Text="{Binding Value, StringFormat='0x{0:X}'}"
+                                                                   FontFamily="Consolas"
                                                                    FontSize="11"
                                                                    FontWeight="SemiBold"
                                                                    Foreground="{DynamicResource BadgeText}"/>
                                                     </Border>
                                                     <!-- 友好名称 -->
-                                                    <TextBox Grid.Column="1"
+                                                    <TextBox Grid.Column="2"
                                                              Text="{Binding FriendlyName}"
                                                              Style="{StaticResource SelectableTrimmingTextBox}"
                                                              FontSize="13"
                                                              Foreground="{DynamicResource TextBody}"
                                                              FontWeight="Medium"
                                                              VerticalAlignment="Center"
-                                                             Margin="0,0,10,0"/>
+                                                             Margin="0,0,12,0"/>
                                                     <!-- 描述 -->
-                                                    <TextBox Grid.Column="2"
+                                                    <TextBox Grid.Column="3"
                                                              Text="{Binding Description}"
                                                              Style="{StaticResource SelectableTrimmingTextBox}"
                                                              FontSize="11"
@@ -817,8 +1023,8 @@
 
                         <!-- 权限提示横幅 -->
                         <Border x:Name="PermissionBanner"
-                                Margin="0,14,0,0"
-                                CornerRadius="6"
+                                Margin="0,16,0,0"
+                                CornerRadius="8"
                                 Padding="12,10">
                             <TextBox x:Name="PermissionHintText"
                                      Style="{StaticResource SelectableText}"

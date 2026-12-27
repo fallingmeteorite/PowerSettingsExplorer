@@ -1,13 +1,14 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Threading.Tasks;
-using System.Windows;
+﻿using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using Microsoft.Win32;
+using System.IO;
+using System.Text.Json;
 using System.Windows.Media;
 using PowerSettingsExplorer.Models;
 using PowerSettingsExplorer.Native;
 using PowerSettingsExplorer.Services;
+using System.Runtime.InteropServices;
 
 namespace PowerSettingsExplorer
 {
@@ -21,6 +22,9 @@ namespace PowerSettingsExplorer
         // 当前选中的设置项（用于详情展示与修改）
         private PowerSetting? _currentSetting;
 
+        // 当前选中设置项所属子组的友好名称（用于详情展示）
+        private string _currentSubGroupName = "";
+
         /// <summary>用于取消过期的详情加载（快速切换选中时）。</summary>
         private int _detailLoadVersion;
 
@@ -29,6 +33,12 @@ namespace PowerSettingsExplorer
 
         /// <summary>当前是否暗色主题。</summary>
         private bool _isDarkTheme;
+
+        // 搜索 / 收藏 / 隐藏显示 / 范围步长
+        private List<SettingRow> _allRows = new();
+        private HashSet<string> _favorites = new();
+        private bool _showHidden;
+        private uint _currentRangeStep;
 
         // 主题色定义
 
@@ -152,7 +162,10 @@ namespace PowerSettingsExplorer
             InitializeComponent();
             Loaded += MainWindow_Loaded;
 
-            // 启动时初始化主题资源（亮色）
+            try { _favorites = LoadFavorites(); } catch { _favorites = new(); }
+
+            // 启动时按系统偏好选择初始主题（读取失败则保持亮色）
+            try { _isDarkTheme = IsSystemDarkMode(); } catch { }
             ApplyThemeColors(_isDarkTheme);
             UpdateThemeButtonText();
             UpdateAdminBadge();
@@ -218,8 +231,6 @@ namespace PowerSettingsExplorer
                 : "⚠ 普通用户启动";
         }
 
-        // 加载方案列表 + 当前活动方案
-
         /// <summary>
         /// 异步加载电源方案列表与当前活动方案，并加载活动方案的内容。
         /// </summary>
@@ -246,7 +257,7 @@ namespace PowerSettingsExplorer
             catch (Exception ex)
             {
                 ActiveSchemeText.Text = "加载失败";
-                MessageBox.Show(this,
+                StyledMessageBox.Show(this,
                     $"枚举电源方案失败：\n{ex.Message}",
                     "错误", MessageBoxButton.OK, MessageBoxImage.Error);
                 GroupsList.IsEnabled = true;
@@ -285,12 +296,13 @@ namespace PowerSettingsExplorer
 
                 _activeSchemeGuid = result.SchemeGuid;
                 ActiveSchemeText.Text = $"当前活动方案：{result.SchemeName}";
-                GroupsList.ItemsSource = result.Rows;
+                _allRows = result.Rows;
+                RefreshListRows();
             }
             catch (Exception ex)
             {
                 ActiveSchemeText.Text = "加载失败";
-                MessageBox.Show(this,
+                StyledMessageBox.Show(this,
                     $"枚举电源设置失败：\n{ex.Message}",
                     "错误", MessageBoxButton.OK, MessageBoxImage.Error);
             }
@@ -311,7 +323,7 @@ namespace PowerSettingsExplorer
             if (SchemeCombo.SelectedItem is not PowerScheme scheme) return;
             if (scheme.Guid == _activeSchemeGuid) return;
 
-            var confirm = MessageBox.Show(this,
+            var confirm = StyledMessageBox.Show(this,
                 $"将系统电源方案切换为「{scheme.FriendlyName}」？\n此操作会立即生效。",
                 "切换电源方案",
                 MessageBoxButton.YesNo,
@@ -330,7 +342,7 @@ namespace PowerSettingsExplorer
             }
             catch (Exception ex)
             {
-                MessageBox.Show(this,
+                StyledMessageBox.Show(this,
                     $"切换电源方案失败：\n{ex.Message}",
                     "错误", MessageBoxButton.OK, MessageBoxImage.Error);
                 _suppressSchemeChange = true;
@@ -363,6 +375,7 @@ namespace PowerSettingsExplorer
             if (GroupsList.SelectedItem is SettingRow row
                 && row.IsSetting && row.Setting != null)
             {
+                _currentSubGroupName = row.SubGroupName ?? "";
                 _ = SelectSettingAsync(row.Setting);
             }
         }
@@ -380,9 +393,12 @@ namespace PowerSettingsExplorer
 
             SettingNameText.Text = "";
             SettingDescriptionText.Text = "";
+            SubGroupNameText.Text = "";
+            DefaultInfoText.Text = "";
             SettingGuidText.Text = "";
             SubGroupGuidText.Text = "";
             SchemeGuidText.Text = "";
+            AttributesText.Text = "";
 
             PossibleValuesList.ItemsSource = null;
             PossibleValuesList.Visibility = Visibility.Collapsed;
@@ -423,7 +439,16 @@ namespace PowerSettingsExplorer
                     if (string.IsNullOrEmpty(setting.FriendlyName))
                         setting.FriendlyName = settingGuid.ToString();
 
-                    result.Rows.Add(new SettingRow { IsGroup = false, Setting = setting });
+                    uint attr = 0;
+                    try { attr = ReadAttributes(schemeGuid, subGuid, settingGuid); } catch { }
+
+                    result.Rows.Add(new SettingRow
+                    {
+                        IsGroup = false,
+                        Setting = setting,
+                        SubGroupName = subName,
+                        IsHidden = (attr & ATTRIB_HIDDEN) != 0
+                    });
                 }
             }
 
@@ -451,6 +476,8 @@ namespace PowerSettingsExplorer
             public bool IsGroupVisible => IsGroup;
             public bool IsSettingVisible => IsSetting;
             public string Title { get; set; } = "";
+            public string SubGroupName { get; set; } = "";
+            public bool IsHidden { get; set; }
             public PowerSetting? Setting { get; set; }
         }
 
@@ -466,6 +493,7 @@ namespace PowerSettingsExplorer
             DetailPanel.Visibility = Visibility.Visible;
 
             SettingNameText.Text = setting.FriendlyName;
+            SubGroupNameText.Text = _currentSubGroupName;
             SettingGuidText.Text = setting.Guid.ToString("B");
             SubGroupGuidText.Text = setting.SubGroupGuid.ToString("B");
             SchemeGuidText.Text = _activeSchemeGuid.ToString("B");
@@ -484,7 +512,7 @@ namespace PowerSettingsExplorer
                 {
                     if (version == _detailLoadVersion)
                     {
-                        MessageBox.Show(this,
+                        StyledMessageBox.Show(this,
                             $"加载设置详情失败：\n{ex.Message}",
                             "错误", MessageBoxButton.OK, MessageBoxImage.Warning);
                     }
@@ -604,6 +632,7 @@ namespace PowerSettingsExplorer
         {
             SettingNameText.Text = setting.FriendlyName;
             SettingDescriptionText.Text = setting.Description;
+            SubGroupNameText.Text = _currentSubGroupName;
 
             SettingGuidText.Text = setting.Guid.ToString("B");
             SubGroupGuidText.Text = setting.SubGroupGuid.ToString("B");
@@ -635,6 +664,9 @@ namespace PowerSettingsExplorer
 
             UpdateValueControls();
             UpdatePermissionBanner();
+            RefreshDefaultInfo(setting);
+            RefreshAttributesDisplay(setting);
+            UpdateFavoriteButton();
         }
 
         /// <summary>
@@ -688,7 +720,10 @@ namespace PowerSettingsExplorer
             {
                 SetupRange(AcRangeBox, _currentSetting, _currentSetting.AcValue);
                 SetupRange(DcRangeBox, _currentSetting, _currentSetting.DcValue);
-                string hint = BuildRangeHint(_currentSetting);
+                uint step = 0;
+                try { step = ReadValueStep(_currentSetting.SubGroupGuid, _currentSetting.Guid); } catch { }
+                _currentRangeStep = step;
+                string hint = BuildRangeHint(_currentSetting, step);
                 AcRangeHint.Text = hint;
                 DcRangeHint.Text = hint;
                 AcRangeHint.Visibility = Visibility.Visible;
@@ -745,10 +780,72 @@ namespace PowerSettingsExplorer
         /// <summary>
         /// 构造范围值输入框下方的可填范围提示文字。
         /// </summary>
-        private static string BuildRangeHint(PowerSetting setting)
+        private static string BuildRangeHint(PowerSetting setting, uint step)
         {
             string unit = string.IsNullOrEmpty(setting.Units) ? "" : " " + setting.Units;
-            return $"可填范围：{setting.MinValue} ~ {setting.MaxValue}{unit}（超出将恢复原值）";
+            string stepTxt = step > 1 ? $"，步长 {step}" : "";
+            return $"可填范围：{setting.MinValue} ~ {setting.MaxValue}{unit}{stepTxt}（超出将恢复原值）";
+        }
+
+        // 方案默认值读取与展示
+
+        // 方案默认值读取：直连 powrprof.dll 的正确导出名。原 PowerNative 中的
+        // 默认值入口点在系统 DLL 中并不存在，会导致全部读取失败；这里改用
+        // 真实的 PowerReadACDefaultIndex / PowerReadDCDefaultIndex。
+        [DllImport("powrprof.dll", EntryPoint = "PowerReadACDefaultIndex")]
+        private static extern uint ReadACDefaultIndex(
+            IntPtr RootPowerKey,
+            ref Guid SchemeGuid,
+            ref Guid SubGroupGuid,
+            ref Guid PowerSettingGuid,
+            out uint AcValueIndex);
+
+        [DllImport("powrprof.dll", EntryPoint = "PowerReadDCDefaultIndex")]
+        private static extern uint ReadDCDefaultIndex(
+            IntPtr RootPowerKey,
+            ref Guid SchemeGuid,
+            ref Guid SubGroupGuid,
+            ref Guid PowerSettingGuid,
+            out uint DcValueIndex);
+
+        /// <summary>
+        /// 读取当前设置项在各方案下的默认值（AC/DC）并显示到详情面板的
+        /// "方案默认值"行；直接调用 PowerNative 默认值 API，不依赖 PowerManager 是否封装。
+        /// </summary>
+        private void RefreshDefaultInfo(PowerSetting setting)
+        {
+            if (setting == null) { DefaultInfoText.Text = ""; return; }
+
+            Guid scheme = _activeSchemeGuid;
+            Guid sub = setting.SubGroupGuid;
+            Guid set = setting.Guid;
+
+            bool okAc = false, okDc = false;
+            uint dAc = 0, dDc = 0;
+            try { okAc = ReadACDefaultIndex(IntPtr.Zero, ref scheme, ref sub, ref set, out dAc) == 0; } catch { }
+            try { okDc = ReadDCDefaultIndex(IntPtr.Zero, ref scheme, ref sub, ref set, out dDc) == 0; } catch { }
+
+            if (!okAc && !okDc) { DefaultInfoText.Text = "（无法读取默认值）"; return; }
+
+            var sb = new System.Text.StringBuilder();
+            if (okAc) sb.Append(BuildDefaultDisplay(setting, dAc, "AC"));
+            if (okDc) { if (sb.Length > 0) sb.Append("    "); sb.Append(BuildDefaultDisplay(setting, dDc, "DC")); }
+            DefaultInfoText.Text = sb.ToString();
+        }
+
+        /// <summary>
+        /// 生成单条默认值文本：离散值映射友好名，范围值带单位，否则十六进制原值。
+        /// </summary>
+        private static string BuildDefaultDisplay(PowerSetting setting, uint value, string tag)
+        {
+            string name = null;
+            foreach (var pv in setting.PossibleValues) { if (pv.Value == value) { name = pv.FriendlyName; break; } }
+
+            string hex = "0x" + value.ToString("X");
+            if (name != null) return $"{tag} 默认：{hex} - {name}";
+            if (setting.HasRangeValues && !string.IsNullOrEmpty(setting.Units))
+                return $"{tag} 默认：{value} {setting.Units}（{hex}）";
+            return $"{tag} 默认：{hex}";
         }
 
         // 范围输入框：失焦时校验，超出范围恢复原值
@@ -795,7 +892,7 @@ namespace PowerSettingsExplorer
 
             uint result;
             if (uint.TryParse(box.Text?.Trim(), out uint v) && v >= lo && v <= hi)
-                result = v;          // 在合法范围内，保留输入值
+                result = AlignToStep(v, lo, hi, _currentRangeStep);  // 合法范围内并对齐步长
             else
                 result = fallback;   // 超出范围或解析失败，恢复原值
 
@@ -816,7 +913,7 @@ namespace PowerSettingsExplorer
 
             if (!_currentSetting.IsDetailLoaded)
             {
-                MessageBox.Show(this,
+                StyledMessageBox.Show(this,
                     "设置详情尚未加载完成，请稍候再试。",
                     "提示", MessageBoxButton.OK, MessageBoxImage.Information);
                 return;
@@ -824,7 +921,7 @@ namespace PowerSettingsExplorer
 
             if (!PermissionHelper.IsAdministrator())
             {
-                MessageBox.Show(this,
+                StyledMessageBox.Show(this,
                     "修改电源设置需要管理员权限。\n请以管理员身份重新启动本程序。",
                     "需要管理员权限", MessageBoxButton.OK, MessageBoxImage.Warning);
                 return;
@@ -846,13 +943,13 @@ namespace PowerSettingsExplorer
                 _currentSetting.AcValue = ac;
                 _currentSetting.DcValue = dc;
 
-                MessageBox.Show(this,
+                StyledMessageBox.Show(this,
                     "设置已应用。", "完成",
                     MessageBoxButton.OK, MessageBoxImage.Information);
             }
             catch (Exception ex)
             {
-                MessageBox.Show(this,
+                StyledMessageBox.Show(this,
                     $"应用失败：\n{ex.Message}", "错误",
                     MessageBoxButton.OK, MessageBoxImage.Error);
             }
@@ -878,7 +975,7 @@ namespace PowerSettingsExplorer
             }
             catch (Exception ex)
             {
-                MessageBox.Show(this,
+                StyledMessageBox.Show(this,
                     $"刷新失败：\n{ex.Message}", "错误",
                     MessageBoxButton.OK, MessageBoxImage.Error);
             }
@@ -925,5 +1022,623 @@ namespace PowerSettingsExplorer
                 return v;
             return fallback;
         }
+        // ======================================================================
+        // 扩展功能：搜索过滤 / 收藏 / 隐藏设置 / 恢复默认 / 复制命令 / 步长对齐 /
+        // 跟随系统主题 / 导入差异预览与备份 / 多格式导出
+        // ======================================================================
+
+        private const uint ATTRIB_ADVANCED = 0x00000001;
+        private const uint ATTRIB_HIDDEN = 0x00000001;
+        private const uint ATTRIB_USER_VISIBLE = 0x00001000;
+
+        [DllImport("powrprof.dll", EntryPoint = "PowerReadSettingAttributes")]
+        private static extern uint ReadAttributesNative(
+            ref Guid SubGroupGuid, ref Guid PowerSettingGuid);
+
+        [DllImport("powrprof.dll", EntryPoint = "PowerWriteSettingAttributes")]
+        private static extern uint WriteAttributesNative(
+            ref Guid SubGroupGuid, ref Guid PowerSettingGuid, uint Attributes);
+
+        [DllImport("powrprof.dll", EntryPoint = "PowerReadValueIncrement")]
+        private static extern uint ReadValueStepNative(
+            IntPtr RootPowerKey, ref Guid SubGroupGuid,
+            ref Guid PowerSettingGuid, out uint ValueStep);
+
+        private static uint ReadAttributes(Guid scheme, Guid sub, Guid setting)
+        {
+            return ReadAttributesNative(ref sub, ref setting);
+        }
+
+        private static uint ReadValueStep(Guid sub, Guid setting)
+        {
+            uint step = 0;
+            ReadValueStepNative(IntPtr.Zero, ref sub, ref setting, out step);
+            return step;
+        }
+
+        /// <summary>将范围输入值对齐到步长（步长无效时按 1 处理），并夹取到 [lo,hi]。</summary>
+        private static uint AlignToStep(uint value, uint lo, uint hi, uint step)
+        {
+            if (step == 0) step = 1;
+            uint aligned = lo + (uint)Math.Round((double)(value - lo) / step) * step;
+            if (aligned < lo) aligned = lo;
+            if (aligned > hi) aligned = hi;
+            return aligned;
+        }
+
+        // 系统深色模式检测：HKCU\...\Themes\Personalize\AppsUseLightTheme，0 表示深色
+        private static bool IsSystemDarkMode()
+        {
+            using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(
+                @"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+            if (key?.GetValue("AppsUseLightTheme") is int v) return v == 0;
+            return false;
+        }
+
+        // 收藏：保存到 %APPDATA%\PowerSettingsExplorer\favorites.json
+        private static string FavoritesFilePath
+        {
+            get
+            {
+                string dir = System.IO.Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                    "PowerSettingsExplorer");
+                return System.IO.Path.Combine(dir, "favorites.json");
+            }
+        }
+
+        private static HashSet<string> LoadFavorites()
+        {
+            var set = new HashSet<string>();
+            try
+            {
+                string path = FavoritesFilePath;
+                if (File.Exists(path))
+                {
+                    var list = JsonSerializer.Deserialize<List<string>>(File.ReadAllText(path));
+                    if (list != null) foreach (var g in list) set.Add(g);
+                }
+            }
+            catch { }
+            return set;
+        }
+
+        private void SaveFavorites()
+        {
+            try
+            {
+                string path = FavoritesFilePath;
+                Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path)!);
+                string json = JsonSerializer.Serialize(new List<string>(_favorites), JsonWriteOptions);
+                File.WriteAllText(path, json, new System.Text.UTF8Encoding(false));
+            }
+            catch { }
+        }
+
+        private bool IsPinned(Guid g) => _favorites.Contains(g.ToString("B"));
+
+        /// <summary>根据搜索词、隐藏开关与收藏，重建左侧列表的行序列。</summary>
+        private void RefreshListRows()
+        {
+            if (_allRows == null || _allRows.Count == 0) { GroupsList.ItemsSource = _allRows; return; }
+
+            string query = SearchBox?.Text?.Trim().ToLowerInvariant() ?? "";
+            var visible = new List<SettingRow>();
+
+            if (query.Length > 0)
+            {
+                foreach (var r in _allRows)
+                {
+                    if (r.IsSetting && r.Setting != null)
+                    {
+                        if (r.IsHidden && !_showHidden) continue;
+                        string name = (r.Setting.FriendlyName ?? "").ToLowerInvariant();
+                        if (name.Contains(query)) visible.Add(r);
+                    }
+                }
+            }
+            else
+            {
+                // 收藏分组（置顶）
+                var favRows = new List<SettingRow>();
+                foreach (var r in _allRows)
+                    if (r.IsSetting && r.Setting != null && IsPinned(r.Setting.Guid))
+                        favRows.Add(r);
+                if (favRows.Count > 0)
+                {
+                    visible.Add(new SettingRow { IsGroup = true, Title = "★ 常用收藏" });
+                    visible.AddRange(favRows);
+                }
+
+                // 各分组：仅当该分组在当前过滤下仍有可见设置时才连同标题一起显示
+                int i = 0;
+                while (i < _allRows.Count)
+                {
+                    var g = _allRows[i];
+                    if (g.IsGroup)
+                    {
+                        int j = i + 1;
+                        var members = new List<SettingRow>();
+                        while (j < _allRows.Count && _allRows[j].IsSetting)
+                        {
+                            var s = _allRows[j];
+                            if (!(s.IsHidden && !_showHidden)) members.Add(s);
+                            j++;
+                        }
+                        if (members.Count > 0)
+                        {
+                            visible.Add(g);
+                            visible.AddRange(members);
+                        }
+                        i = j;
+                    }
+                    else i++;
+                }
+            }
+
+            GroupsList.ItemsSource = visible;
+        }
+
+        private void SearchBox_TextChanged(object sender, TextChangedEventArgs e) => RefreshListRows();
+
+        private void ShowHidden_Changed(object sender, RoutedEventArgs e)
+        {
+            _showHidden = ShowHiddenChk?.IsChecked == true;
+            RefreshListRows();
+        }
+
+        // 收藏按钮
+        private void UpdateFavoriteButton()
+        {
+            if (FavoriteBtn == null) return;
+            if (_currentSetting != null && IsPinned(_currentSetting.Guid))
+                FavoriteBtn.Content = "★ 已收藏";
+            else
+                FavoriteBtn.Content = "☆ 收藏";
+        }
+
+        private void FavoriteBtn_Click(object sender, RoutedEventArgs e)
+        {
+            if (_currentSetting == null) return;
+            string key = _currentSetting.Guid.ToString("B");
+            if (_favorites.Contains(key)) _favorites.Remove(key);
+            else _favorites.Add(key);
+            SaveFavorites();
+            UpdateFavoriteButton();
+            RefreshListRows();
+        }
+
+        // 取消隐藏：清除该设置项的隐藏属性位
+        private void UnhideBtn_Click(object sender, RoutedEventArgs e)
+        {
+            if (_currentSetting == null) return;
+            if (!PermissionHelper.IsAdministrator())
+            {
+                StyledMessageBox.Show(this, "修改设置属性需要管理员权限。", "需要管理员权限",
+                    MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+            try
+            {
+                uint attr = ReadAttributes(_activeSchemeGuid, _currentSetting.SubGroupGuid, _currentSetting.Guid);
+                uint cleared = attr & ~ATTRIB_HIDDEN;
+                if (cleared == attr)
+                {
+                    StyledMessageBox.Show(this, "该设置当前并未处于隐藏状态。", "提示",
+                        MessageBoxButton.OK, MessageBoxImage.Information);
+                    return;
+                }
+                Guid scheme = _activeSchemeGuid;
+                Guid sub = _currentSetting.SubGroupGuid;
+                Guid set = _currentSetting.Guid;
+                WriteAttributesNative(ref sub, ref set, cleared);
+                _showHidden = true;
+                if (ShowHiddenChk != null) ShowHiddenChk.IsChecked = true;
+                StyledMessageBox.Show(this, "已取消该设置的隐藏属性，重新加载后即可查看。", "完成",
+                    MessageBoxButton.OK, MessageBoxImage.Information);
+            }
+            catch (Exception ex)
+            {
+                StyledMessageBox.Show(this, $"操作失败：\n{ex.Message}", "错误",
+                    MessageBoxButton.OK, MessageBoxImage.Error);
+            }
+        }
+
+        // 恢复为默认值：读取默认 AC/DC 索引并写回
+        private void RestoreDefaultBtn_Click(object sender, RoutedEventArgs e)
+        {
+            if (_currentSetting == null) return;
+            if (!PermissionHelper.IsAdministrator())
+            {
+                StyledMessageBox.Show(this, "恢复默认值需要管理员权限。", "需要管理员权限",
+                    MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+            try
+            {
+                Guid scheme = _activeSchemeGuid;
+                Guid sub = _currentSetting.SubGroupGuid;
+                Guid set = _currentSetting.Guid;
+                bool okAc = ReadACDefaultIndex(IntPtr.Zero, ref scheme, ref sub, ref set, out uint dAc) == 0;
+                bool okDc = ReadDCDefaultIndex(IntPtr.Zero, ref scheme, ref sub, ref set, out uint dDc) == 0;
+                if (!okAc && !okDc)
+                {
+                    StyledMessageBox.Show(this, "无法读取该项的默认值。", "提示",
+                        MessageBoxButton.OK, MessageBoxImage.Warning);
+                    return;
+                }
+                if (okAc) PowerManager.WriteACValueIndex(scheme, sub, set, dAc);
+                if (okDc) PowerManager.WriteDCValueIndex(scheme, sub, set, dDc);
+                PowerNative.PowerSetActiveScheme(IntPtr.Zero, ref scheme);
+
+                if (okAc) _currentSetting.AcValue = dAc;
+                if (okDc) _currentSetting.DcValue = dDc;
+                UpdateValueControls();
+                StyledMessageBox.Show(this, "已恢复为默认值。", "完成",
+                    MessageBoxButton.OK, MessageBoxImage.Information);
+            }
+            catch (Exception ex)
+            {
+                StyledMessageBox.Show(this, $"恢复失败：\n{ex.Message}", "错误",
+                    MessageBoxButton.OK, MessageBoxImage.Error);
+            }
+        }
+
+        // 复制 powercfg 命令到剪贴板
+        private void CopyCmdBtn_Click(object sender, RoutedEventArgs e)
+        {
+            if (_currentSetting == null) return;
+            try
+            {
+                uint ac = ReadAcValue();
+                uint dc = ReadDcValue();
+                string sch = _activeSchemeGuid.ToString("B");
+                string sbg = _currentSetting.SubGroupGuid.ToString("B");
+                string stg = _currentSetting.Guid.ToString("B");
+                string cmd = $"powercfg /setacvalueindex {sch} {sbg} {stg} {ac}"
+                           + $"\npowercfg /setdcvalueindex {sch} {sbg} {stg} {dc}";
+                Clipboard.SetText(cmd);
+                StyledMessageBox.Show(this, "已复制 powercfg 命令到剪贴板：\n\n" + cmd, "复制成功",
+                    MessageBoxButton.OK, MessageBoxImage.Information);
+            }
+            catch (Exception ex)
+            {
+                StyledMessageBox.Show(this, $"复制失败：\n{ex.Message}", "错误",
+                    MessageBoxButton.OK, MessageBoxImage.Error);
+            }
+        }
+
+        // 属性显示
+        private void RefreshAttributesDisplay(PowerSetting setting)
+        {
+            if (setting == null) { AttributesText.Text = ""; return; }
+            uint attr = 0;
+            try { attr = ReadAttributes(_activeSchemeGuid, setting.SubGroupGuid, setting.Guid); }
+            catch { AttributesText.Text = "（无法读取属性）"; return; }
+            AttributesText.Text = FormatAttributes(attr);
+        }
+
+        private static string FormatAttributes(uint attr)
+        {
+            var tags = new List<string>();
+            if ((attr & ATTRIB_ADVANCED) != 0) tags.Add("高级");
+            if ((attr & ATTRIB_HIDDEN) != 0) tags.Add("隐藏");
+            if ((attr & ATTRIB_USER_VISIBLE) != 0) tags.Add("用户可见");
+            string named = tags.Count > 0 ? string.Join(" / ", tags) : "常规";
+            return $"{named}（0x{attr:X}）";
+        }
+
+        // 导入差异计算与自动备份
+        private List<string> ComputeImportDiff(SettingsExport data)
+        {
+            var result = new List<string>();
+            foreach (var entry in data.Entries)
+            {
+                if (!Guid.TryParse(entry.SubGroupGuid, out Guid sub)) continue;
+                if (!Guid.TryParse(entry.SettingGuid, out Guid set)) continue;
+                uint curAc = 0, curDc = 0;
+                try { curAc = PowerManager.ReadACValueIndex(_activeSchemeGuid, sub, set); } catch { }
+                try { curDc = PowerManager.ReadDCValueIndex(_activeSchemeGuid, sub, set); } catch { }
+                if (curAc != entry.AcValue || curDc != entry.DcValue)
+                {
+                    string nm = string.IsNullOrEmpty(entry.FriendlyName) ? set.ToString("N") : entry.FriendlyName;
+                    result.Add($"{nm}：AC {curAc}->{entry.AcValue}，DC {curDc}->{entry.DcValue}");
+                }
+            }
+            return result;
+        }
+
+        private static string FormatDiffPreview(List<string> diffs)
+        {
+            if (diffs == null || diffs.Count == 0) return "（与当前值无差异，或全部一致）";
+            const int max = 18;
+            var shown = diffs.Count <= max ? diffs : diffs.GetRange(0, max);
+            string body = string.Join("\n", shown);
+            if (diffs.Count > max) body += $"\n…… 另有 {diffs.Count - max} 项变更";
+            return $"共 {diffs.Count} 项将发生变化：\n{body}";
+        }
+
+        private void PreImportBackup()
+        {
+            try
+            {
+                string dir = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+                string backupDir = System.IO.Path.Combine(dir, "PowerSettingsExplorer", "backups");
+                Directory.CreateDirectory(backupDir);
+                var snap = CollectExportData();
+                string path = System.IO.Path.Combine(
+                    backupDir,
+                    $"auto_{SanitizeFileName(snap.SchemeName)}_{DateTime.Now:yyyyMMdd_HHmmss}.json");
+                string json = JsonSerializer.Serialize(snap, JsonWriteOptions);
+                File.WriteAllText(path, json, new System.Text.UTF8Encoding(false));
+            }
+            catch { }
+        }
+
+        // 多格式导出
+        private static string BuildIniExport(SettingsExport data)
+        {
+            var sb = new System.Text.StringBuilder();
+            sb.AppendLine("[scheme]");
+            sb.AppendLine($"name={data.SchemeName}");
+            sb.AppendLine($"guid={data.SchemeGuid}");
+            sb.AppendLine($"exportedAt={data.ExportedAt}");
+            sb.AppendLine();
+            sb.AppendLine("[settings]");
+            foreach (var en in data.Entries)
+                sb.AppendLine($"{en.SettingGuid}|{en.SubGroupGuid}={en.AcValue},{en.DcValue}|{en.FriendlyName}");
+            return sb.ToString();
+        }
+
+        private static string BuildPowercfgScript(SettingsExport data)
+        {
+            var sb = new System.Text.StringBuilder();
+            sb.AppendLine("rem 由 PowerSettingsExplorer 生成，请始终以管理员身份运行");
+            sb.AppendLine($"rem 来源方案：{data.SchemeName}  {data.SchemeGuid}  {data.ExportedAt}");
+            foreach (var en in data.Entries)
+            {
+                sb.AppendLine($"powercfg /setacvalueindex {data.SchemeGuid} {en.SubGroupGuid} {en.SettingGuid} {en.AcValue}");
+                sb.AppendLine($"powercfg /setdcvalueindex {data.SchemeGuid} {en.SubGroupGuid} {en.SettingGuid} {en.DcValue}");
+            }
+            sb.AppendLine("rem 写回后重新激活方案使设置生效");
+            sb.AppendLine($"powercfg /setactive {data.SchemeGuid}");
+            return sb.ToString();
+        }
+
+        // 导入 / 导出设置
+
+        /// <summary>
+        /// 序列化选项：输出带缩进的 JSON，便于人工查看与版本管理。
+        /// </summary>
+        private static readonly JsonSerializerOptions JsonWriteOptions =
+            new() { WriteIndented = true };
+
+        /// <summary>
+        /// 导出按钮点击事件：将当前活动电源方案下的所有设置项（含 AC/DC 当前值）
+        /// 序列化为 JSON 文件。导出仅读取系统数据，普通用户即可使用。
+        /// </summary>
+        private async void ExportBtn_Click(object sender, RoutedEventArgs e)
+        {
+            try
+            {
+                SettingsExport data = await Task.Run(CollectExportData);
+
+                if (data.Entries.Count == 0)
+                {
+                    StyledMessageBox.Show(this,
+                        "当前方案下没有可导出的设置项。",
+                        "提示", MessageBoxButton.OK, MessageBoxImage.Information);
+                    return;
+                }
+
+                var dlg = new SaveFileDialog
+                {
+                    Title = "导出电源设置",
+                    Filter = "JSON 文件 (*.json)|*.json|powercfg 脚本 (*.txt)|*.txt|配置表 (*.ini)|*.ini|所有文件 (*.*)|*.*",
+                    FilterIndex = 1,
+                    FileName = $"PowerSettings_{SanitizeFileName(data.SchemeName)}_{DateTime.Now:yyyyMMdd_HHmmss}"
+                };
+                if (dlg.ShowDialog(this) != true) return;
+
+                string ext = System.IO.Path.GetExtension(dlg.FileName).ToLowerInvariant();
+                string content = ext == ".ini"
+                    ? BuildIniExport(data)
+                    : ext == ".txt"
+                        ? BuildPowercfgScript(data)
+                        : JsonSerializer.Serialize(data, JsonWriteOptions);
+                File.WriteAllText(dlg.FileName, content, new System.Text.UTF8Encoding(false));
+
+                StyledMessageBox.Show(this,
+                    $"已导出 {data.Entries.Count} 项设置。",
+                    "导出完成", MessageBoxButton.OK, MessageBoxImage.Information);
+            }
+            catch (Exception ex)
+            {
+                StyledMessageBox.Show(this,
+                    $"导出失败：\n{ex.Message}", "错误",
+                    MessageBoxButton.OK, MessageBoxImage.Error);
+            }
+        }
+
+        /// <summary>
+        /// 导入按钮点击事件：从 JSON 文件读取设置快照，确认后将各项 AC/DC 值
+        /// 写回当前活动电源方案并重新生效。导入需要管理员权限。
+        /// </summary>
+        private async void ImportBtn_Click(object sender, RoutedEventArgs e)
+        {
+            if (!PermissionHelper.IsAdministrator())
+            {
+                StyledMessageBox.Show(this,
+                    "导入并应用电源设置需要管理员权限。\n请以管理员身份重新启动本程序。",
+                    "需要管理员权限", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+
+            SettingsExport? data;
+            try
+            {
+                var dlg = new OpenFileDialog
+                {
+                    Title = "导入电源设置",
+                    Filter = "JSON 文件 (*.json)|*.json|所有文件 (*.*)|*.*"
+                };
+                if (dlg.ShowDialog(this) != true) return;
+
+                string json = File.ReadAllText(dlg.FileName);
+                data = JsonSerializer.Deserialize<SettingsExport>(json);
+            }
+            catch (Exception ex)
+            {
+                StyledMessageBox.Show(this,
+                    $"读取或解析文件失败：\n{ex.Message}", "导入失败",
+                    MessageBoxButton.OK, MessageBoxImage.Error);
+                return;
+            }
+
+            if (data is null || data.Entries is null || data.Entries.Count == 0)
+            {
+                StyledMessageBox.Show(this,
+                    "文件中没有可导入的设置项。",
+                    "导入失败", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+
+            // 计算与当前方案的差异，供确认前预览
+            string preview = "（未能预先读取当前值以计算差异，将直接写入。）";
+            try
+            {
+                var diffs = await Task.Run(() => ComputeImportDiff(data));
+                preview = FormatDiffPreview(diffs);
+            }
+            catch { }
+
+            var confirm = StyledMessageBox.Show(this,
+                $"将写入以下变更并立即生效：\n\n{preview}\n\n"
+                + $"快照来源方案：{data.SchemeName}\n导入前会自动备份当前全部设置。\n\n是否继续？",
+                "确认导入", MessageBoxButton.YesNo, MessageBoxImage.Question);
+            if (confirm != MessageBoxResult.Yes) return;
+
+            try { PreImportBackup(); } catch { }
+
+            try
+            {
+                int applied = await Task.Run(() => ApplyImportData(data));
+
+                ResetDetailPanel();
+                await LoadSchemeContentAsync(_activeSchemeGuid);
+
+                StyledMessageBox.Show(this,
+                    $"已导入并应用 {applied} 项设置。",
+                    "导入完成", MessageBoxButton.OK, MessageBoxImage.Information);
+            }
+            catch (Exception ex)
+            {
+                StyledMessageBox.Show(this,
+                    $"导入失败：\n{ex.Message}", "错误",
+                    MessageBoxButton.OK, MessageBoxImage.Error);
+            }
+        }
+
+        /// <summary>
+        /// 在后台线程枚举当前活动方案的全部设置项，读取其 AC/DC 当前值，
+        /// 汇总为可序列化的导出快照。
+        /// </summary>
+        private SettingsExport CollectExportData()
+        {
+            var data = new SettingsExport
+            {
+                SchemeGuid = _activeSchemeGuid.ToString("B"),
+                SchemeName = PowerManager.GetSchemeFriendlyName(_activeSchemeGuid),
+                ExportedAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss")
+            };
+
+            foreach (Guid subGuid in PowerManager.EnumerateSubGroups(_activeSchemeGuid))
+            {
+                foreach (Guid settingGuid in PowerManager.EnumerateSettings(_activeSchemeGuid, subGuid))
+                {
+                    uint ac = 0, dc = 0;
+                    try { ac = PowerManager.ReadACValueIndex(_activeSchemeGuid, subGuid, settingGuid); } catch { }
+                    try { dc = PowerManager.ReadDCValueIndex(_activeSchemeGuid, subGuid, settingGuid); } catch { }
+
+                    string name = PowerManager.GetFriendlyName(_activeSchemeGuid, subGuid, settingGuid);
+
+                    data.Entries.Add(new SettingEntry
+                    {
+                        SubGroupGuid = subGuid.ToString("B"),
+                        SettingGuid = settingGuid.ToString("B"),
+                        FriendlyName = name ?? "",
+                        AcValue = ac,
+                        DcValue = dc
+                    });
+                }
+            }
+
+            return data;
+        }
+
+        /// <summary>
+        /// 将导入快照中的各项 AC/DC 值写回当前活动方案，匹配项计数返回；
+        /// 全部写入成功后重新激活方案使设置立即生效。
+        /// </summary>
+        private int ApplyImportData(SettingsExport data)
+        {
+            int applied = 0;
+            foreach (SettingEntry entry in data.Entries)
+            {
+                if (!Guid.TryParse(entry.SubGroupGuid, out Guid subGuid)) continue;
+                if (!Guid.TryParse(entry.SettingGuid, out Guid settingGuid)) continue;
+
+                try
+                {
+                    PowerManager.WriteACValueIndex(_activeSchemeGuid, subGuid, settingGuid, entry.AcValue);
+                    PowerManager.WriteDCValueIndex(_activeSchemeGuid, subGuid, settingGuid, entry.DcValue);
+                    applied++;
+                }
+                catch { }
+            }
+
+            if (applied > 0)
+            {
+                // 使当前方案设置重新生效
+                PowerNative.PowerSetActiveScheme(IntPtr.Zero, ref _activeSchemeGuid);
+            }
+
+            return applied;
+        }
+
+        /// <summary>
+        /// 过滤方案名中不适合做文件名的字符，用于生成默认导出文件名。
+        /// </summary>
+        private static string SanitizeFileName(string name)
+        {
+            if (string.IsNullOrWhiteSpace(name)) return "Scheme";
+            foreach (char c in System.IO.Path.GetInvalidFileNameChars())
+                name = name.Replace(c, '_');
+            return name.Trim();
+        }
+
+        /// <summary>
+        /// 导出文件的数据结构：方案信息 + 设置项值列表。
+        /// </summary>
+        private class SettingsExport
+        {
+            public string SchemeGuid { get; set; } = "";
+            public string SchemeName { get; set; } = "";
+            public string ExportedAt { get; set; } = "";
+            public List<SettingEntry> Entries { get; set; } = new();
+        }
+
+        /// <summary>
+        /// 单条设置项的导出/导入数据（以 GUID 字符串保存，便于跨方案匹配）。
+        /// </summary>
+        private class SettingEntry
+        {
+            public string SubGroupGuid { get; set; } = "";
+            public string SettingGuid { get; set; } = "";
+            public string FriendlyName { get; set; } = "";
+            public uint AcValue { get; set; }
+            public uint DcValue { get; set; }
+        }
     }
+
 }
