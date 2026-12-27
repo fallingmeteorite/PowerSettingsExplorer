@@ -1,4 +1,5 @@
 using System.IO;
+using System.Text;
 using System.Text.Json;
 
 namespace PowerSettingsExplorer.Services
@@ -22,7 +23,11 @@ namespace PowerSettingsExplorer.Services
     /// <summary>配置文件的读写：位于可执行文件同目录，JSON 缩进便于人工查看。</summary>
     public static class ConfigStore
     {
+        // 复用序列化选项，避免每次 Save 都新建实例
         private static readonly JsonSerializerOptions Options = new() { WriteIndented = true };
+
+        // 复用 UTF-8 无 BOM 编码实例，避免每次 Save 都分配新对象
+        private static readonly UTF8Encoding Utf8NoBom = new(false);
 
         /// <summary>配置文件路径：软件所在目录（AppContext.BaseDirectory）。</summary>
         public static string FilePath =>
@@ -46,10 +51,16 @@ namespace PowerSettingsExplorer.Services
         {
             try
             {
-                Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
+                // 仅在目录不存在时创建，避免每次 Save 都调用 CreateDirectory
+                var dir = Path.GetDirectoryName(FilePath);
+                if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+                {
+                    Directory.CreateDirectory(dir);
+                }
+
                 File.WriteAllText(FilePath,
                     JsonSerializer.Serialize(cfg, Options),
-                    new System.Text.UTF8Encoding(false));
+                    Utf8NoBom);
             }
             catch { /* 无写权限（如安装在 Program Files）时静默忽略 */ }
         }

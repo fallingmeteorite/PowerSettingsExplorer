@@ -86,7 +86,7 @@ namespace PowerSettingsExplorer.Native
             ref Guid PowerSettingGuid,
             uint DcValueIndex);
 
-        // 【新增】默认值读取
+        // 默认值读取
 
         /// <summary>
         /// 读取指定设置在交流电（AC）下的默认值索引。

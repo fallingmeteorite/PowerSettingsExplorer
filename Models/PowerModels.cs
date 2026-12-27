@@ -96,6 +96,15 @@ namespace PowerSettingsExplorer.Models
         // 设置项的单位
         private string _units = "";
 
+        // 缓存离散值的判断结果，避免每次访问 HasDiscreteValues 都遍历集合
+        private bool? _hasDiscreteValuesCache;
+
+        // 缓存范围值的判断结果，避免重复计算
+        private bool? _hasRangeValuesCache;
+
+        // 缓存范围显示文本，避免每次访问 RangeDisplay 都重新拼接字符串
+        private string? _rangeDisplayCache;
+
         // 标识
 
         /// <summary>
@@ -169,7 +178,15 @@ namespace PowerSettingsExplorer.Models
         public string Units
         {
             get => _units;
-            set => _units = value;
+            set
+            {
+                // 单位变化时使范围显示缓存失效
+                if (_units != value)
+                {
+                    _units = value;
+                    _rangeDisplayCache = null;
+                }
+            }
         }
 
         /// <summary>XAML 用 DataTrigger 区分节点类型时用到。</summary>
@@ -183,12 +200,34 @@ namespace PowerSettingsExplorer.Models
         /// <summary>
         /// 是否包含离散的可能值。
         /// </summary>
-        public bool HasDiscreteValues => PossibleValues.Count > 0;
+        public bool HasDiscreteValues
+        {
+            get
+            {
+                // 首次访问时计算并缓存结果
+                if (!_hasDiscreteValuesCache.HasValue)
+                {
+                    _hasDiscreteValuesCache = PossibleValues.Count > 0;
+                }
+                return _hasDiscreteValuesCache.Value;
+            }
+        }
 
         /// <summary>
         /// 是否为范围值（非离散值且最大值大于最小值）。
         /// </summary>
-        public bool HasRangeValues => !HasDiscreteValues && MaxValue > MinValue;
+        public bool HasRangeValues
+        {
+            get
+            {
+                // 首次访问时计算并缓存结果，依赖 HasDiscreteValues
+                if (!_hasRangeValuesCache.HasValue)
+                {
+                    _hasRangeValuesCache = !HasDiscreteValues && MaxValue > MinValue;
+                }
+                return _hasRangeValuesCache.Value;
+            }
+        }
 
         /// <summary>
         /// 范围值的显示文本，包含单位（若有）。
@@ -197,11 +236,41 @@ namespace PowerSettingsExplorer.Models
         {
             get
             {
-                if (!HasRangeValues) return "";
-                return string.IsNullOrEmpty(Units)
-                    ? $"{MinValue} ~ {MaxValue}"
-                    : $"{MinValue} ~ {MaxValue} {Units}";
+                // 首次访问时拼接并缓存显示文本
+                if (_rangeDisplayCache == null)
+                {
+                    if (!HasRangeValues)
+                    {
+                        _rangeDisplayCache = "";
+                    }
+                    else
+                    {
+                        _rangeDisplayCache = string.IsNullOrEmpty(Units)
+                            ? $"{MinValue} ~ {MaxValue}"
+                            : $"{MinValue} ~ {MaxValue} {Units}";
+                    }
+                }
+                return _rangeDisplayCache;
             }
+        }
+
+        /// <summary>
+        /// 使离散值相关的缓存失效，在 PossibleValues 集合变化后调用。
+        /// </summary>
+        public void InvalidateDiscreteValuesCache()
+        {
+            _hasDiscreteValuesCache = null;
+            _hasRangeValuesCache = null;
+            _rangeDisplayCache = null;
+        }
+
+        /// <summary>
+        /// 使范围相关的缓存失效，在 MinValue 或 MaxValue 变化后调用。
+        /// </summary>
+        public void InvalidateRangeCache()
+        {
+            _hasRangeValuesCache = null;
+            _rangeDisplayCache = null;
         }
     }
 

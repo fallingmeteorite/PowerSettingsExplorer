@@ -45,6 +45,9 @@ namespace PowerSettingsExplorer
         private bool _configLoaded;
         private bool _suppressSearchSave;
 
+        // 管理员状态缓存，避免每次刷新都重复查询 Windows 身份标识
+        private bool _isAdminCached;
+
         // 主题色定义
 
         // 亮色主题的颜色字典
@@ -175,6 +178,7 @@ namespace PowerSettingsExplorer
             _favorites = new HashSet<string>(_config.Favorites);
             _showHidden = _config.ShowHidden;
             _isDarkTheme = _config.IsDarkTheme;
+            _isAdminCached = PermissionHelper.IsAdministrator();
 
             ApplyThemeColors(_isDarkTheme);
             UpdateThemeButtonText();
@@ -338,13 +342,12 @@ namespace PowerSettingsExplorer
         /// </summary>
         private void UpdateAdminBadge()
         {
-            bool isAdmin = PermissionHelper.IsAdministrator();
-            var bgKey = isAdmin ? "PermAdminBg" : "PermUserBg";
-            var fgKey = isAdmin ? "PermAdminFg" : "PermUserFg";
+            var bgKey = _isAdminCached ? "PermAdminBg" : "PermUserBg";
+            var fgKey = _isAdminCached ? "PermAdminFg" : "PermUserFg";
 
             AdminBadge.Background = (Brush)Resources[bgKey];
             AdminBadgeText.Foreground = (Brush)Resources[fgKey];
-            AdminBadgeText.Text = isAdmin
+            AdminBadgeText.Text = _isAdminCached
                 ? "✔ 管理员启动"
                 : "⚠ 普通用户启动";
         }
@@ -796,7 +799,7 @@ namespace PowerSettingsExplorer
         /// </summary>
         private void UpdatePermissionBanner()
         {
-            if (PermissionHelper.IsAdministrator())
+            if (_isAdminCached)
             {
                 PermissionBanner.Background = (Brush)Resources["PermAdminBg"];
                 PermissionHintText.Foreground = (Brush)Resources["PermAdminFg"];
@@ -863,6 +866,37 @@ namespace PowerSettingsExplorer
         /// </summary>
         private static void PopulateDiscreteCombo(ComboBox combo, PowerSetting setting, uint current)
         {
+            // 复用已有项：若可能值列表未变化则跳过重建，避免每次刷新都分配新的 ComboBoxItem
+            if (combo.Items.Count == setting.PossibleValues.Count && combo.Items.Count > 0)
+            {
+                // 仅当列表内容一致时走快速路径，否则重建
+                bool same = true;
+                for (int i = 0; i < setting.PossibleValues.Count; i++)
+                {
+                    if (combo.Items[i] is not ComboBoxItem ci
+                        || ci.Tag is not uint tag
+                        || tag != setting.PossibleValues[i].Value)
+                    {
+                        same = false;
+                        break;
+                    }
+                }
+                if (same)
+                {
+                    foreach (ComboBoxItem item in combo.Items)
+                    {
+                        if (item.Tag is uint v && v == current)
+                        {
+                            combo.SelectedItem = item;
+                            return;
+                        }
+                    }
+                    if (combo.SelectedIndex < 0 && combo.Items.Count > 0)
+                        combo.SelectedIndex = 0;
+                    return;
+                }
+            }
+
             combo.Items.Clear();
             foreach (var pv in setting.PossibleValues)
             {
@@ -887,7 +921,7 @@ namespace PowerSettingsExplorer
         }
 
         /// <summary>
-        /// 初始化范围值滑块与文本框的最小/最大值及当前值。
+        /// 初始化范围值文本框的最小/最大值及当前值。
         /// </summary>
         private void SetupRange(TextBox box, PowerSetting setting, uint current)
         {
@@ -1041,7 +1075,7 @@ namespace PowerSettingsExplorer
                 return;
             }
 
-            if (!PermissionHelper.IsAdministrator())
+            if (!_isAdminCached)
             {
                 StyledMessageBox.Show(this,
                     "修改电源设置需要管理员权限。\n请以管理员身份重新启动本程序。",
@@ -1145,10 +1179,8 @@ namespace PowerSettingsExplorer
             return fallback;
         }
 
-        // ======================================================================
         // 扩展功能：搜索过滤 / 收藏 / 隐藏设置 / 恢复默认 / 复制命令 / 步长对齐 /
         // 跟随系统主题 / 导入差异预览与备份 / 多格式导出
-        // ======================================================================
 
         private const uint ATTRIB_ADVANCED = 0x00000001;
         private const uint ATTRIB_HIDDEN = 0x00000001;
@@ -1304,7 +1336,7 @@ namespace PowerSettingsExplorer
         private void UnhideBtn_Click(object sender, RoutedEventArgs e)
         {
             if (_currentSetting == null) return;
-            if (!PermissionHelper.IsAdministrator())
+            if (!_isAdminCached)
             {
                 StyledMessageBox.Show(this, "修改设置属性需要管理员权限。", "需要管理员权限",
                     MessageBoxButton.OK, MessageBoxImage.Warning);
@@ -1341,7 +1373,7 @@ namespace PowerSettingsExplorer
         private void RestoreDefaultBtn_Click(object sender, RoutedEventArgs e)
         {
             if (_currentSetting == null) return;
-            if (!PermissionHelper.IsAdministrator())
+            if (!_isAdminCached)
             {
                 StyledMessageBox.Show(this, "恢复默认值需要管理员权限。", "需要管理员权限",
                     MessageBoxButton.OK, MessageBoxImage.Warning);
@@ -1542,7 +1574,7 @@ namespace PowerSettingsExplorer
         /// </summary>
         private async void ImportBtn_Click(object sender, RoutedEventArgs e)
         {
-            if (!PermissionHelper.IsAdministrator())
+            if (!_isAdminCached)
             {
                 StyledMessageBox.Show(this,
                     "导入并应用电源设置需要管理员权限。\n请以管理员身份重新启动本程序。",

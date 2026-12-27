@@ -31,6 +31,19 @@ namespace PowerSettingsExplorer
             }
         }
 
+        // 缓存图标徽章的固定颜色画刷，避免每次弹窗都新建并冻结 Brush
+        private static readonly SolidColorBrush ErrorBrush = CreateFrozen(Color.FromRgb(0xE5, 0x48, 0x4D));
+        private static readonly SolidColorBrush WarningBrush = CreateFrozen(Color.FromRgb(0xE8, 0x91, 0x3D));
+        private static readonly SolidColorBrush InfoBrush = CreateFrozen(Color.FromRgb(0x3D, 0x8B, 0xE8));
+        private static readonly SolidColorBrush WhiteBrush = CreateFrozen(Colors.White);
+
+        private static SolidColorBrush CreateFrozen(Color c)
+        {
+            var b = new SolidColorBrush(c);
+            b.Freeze();
+            return b;
+        }
+
         public static MessageBoxResult Show(Window owner, string message, string caption)
         {
             return Show(owner, message, caption, MessageBoxButton.OK, MessageBoxImage.Information);
@@ -85,7 +98,7 @@ namespace PowerSettingsExplorer
 
             var stack = new StackPanel();
 
-            // ---- 头部：图标 + 标题 ----
+            // 头部：图标 + 标题
             var head = new StackPanel
             {
                 Orientation = Orientation.Horizontal
@@ -126,7 +139,7 @@ namespace PowerSettingsExplorer
                 Margin = new Thickness(0, 20, 0, 0)
             };
 
-            // ===== 按钮：模板从独立 XAML 资源字典加载 =====
+            // 按钮：模板从独立 XAML 资源字典加载
             void AddButton(string content, bool primary, MessageBoxResult value, bool isDefault)
             {
                 var b = new Button
@@ -148,9 +161,7 @@ namespace PowerSettingsExplorer
                 // 文字颜色跟随主题（主按钮固定白色字）
                 if (primary)
                 {
-                    var fg = new SolidColorBrush(Colors.White);
-                    fg.Freeze();
-                    b.Foreground = fg;
+                    b.Foreground = WhiteBrush;
                 }
                 else
                 {
@@ -194,7 +205,7 @@ namespace PowerSettingsExplorer
                 }
             };
 
-            // ---- 进入动画 ----
+            // 进入动画
             dlg.ContentRendered += (s, e) =>
             {
                 dlg.Opacity = 0;
@@ -222,17 +233,17 @@ namespace PowerSettingsExplorer
         private static Border BuildIconBadge(MessageBoxImage icon)
         {
             string glyph;
-            Color color;
+            SolidColorBrush badgeBrush;
             switch (icon)
             {
                 case MessageBoxImage.Error:
-                    glyph = "x"; color = Color.FromRgb(0xE5, 0x48, 0x4D); break;
+                    glyph = "x"; badgeBrush = ErrorBrush; break;
                 case MessageBoxImage.Warning:
-                    glyph = "!"; color = Color.FromRgb(0xE8, 0x91, 0x3D); break;
+                    glyph = "!"; badgeBrush = WarningBrush; break;
                 case MessageBoxImage.Question:
-                    glyph = "?"; color = Color.FromRgb(0x3D, 0x8B, 0xE8); break;
+                    glyph = "?"; badgeBrush = InfoBrush; break;
                 default:
-                    glyph = "i"; color = Color.FromRgb(0x3D, 0x8B, 0xE8); break;
+                    glyph = "i"; badgeBrush = InfoBrush; break;
             }
 
             var badge = new Border
@@ -240,14 +251,14 @@ namespace PowerSettingsExplorer
                 Width = 34,
                 Height = 34,
                 CornerRadius = new CornerRadius(10),
-                Background = new SolidColorBrush(color)
+                Background = badgeBrush
             };
             var g = new TextBlock
             {
                 Text = glyph,
                 FontSize = 18,
                 FontWeight = FontWeights.Bold,
-                Foreground = Brushes.White,
+                Foreground = WhiteBrush,
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center
             };
@@ -256,7 +267,7 @@ namespace PowerSettingsExplorer
 
             badge.Effect = new DropShadowEffect
             {
-                Color = color,
+                Color = badgeBrush.Color,
                 BlurRadius = 14,
                 ShadowDepth = 0,
                 Opacity = 0.4

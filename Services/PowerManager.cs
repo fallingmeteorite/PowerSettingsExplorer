@@ -26,6 +26,9 @@ namespace PowerSettingsExplorer.Services
         // 字符串缓冲区最大字节数
         private const int MAX_STRING_BYTES = 64 * 1024;
 
+        // 缓存的 Guid 结构大小，避免每次枚举都调用 Marshal.SizeOf
+        private static readonly uint GuidSize = (uint)Marshal.SizeOf<Guid>();
+
         // 活动方案 / 方案枚举与切换
 
         /// <summary>
@@ -56,7 +59,7 @@ namespace PowerSettingsExplorer.Services
             while (index < MAX_SCHEMES)
             {
                 Guid buffer = Guid.Empty;
-                uint size = (uint)Marshal.SizeOf<Guid>();
+                uint size = GuidSize;
 
                 uint err = PowerNative.PowerEnumerate(
                     IntPtr.Zero, IntPtr.Zero, IntPtr.Zero,
@@ -135,7 +138,7 @@ namespace PowerSettingsExplorer.Services
             while (index < maxCount)
             {
                 Guid buffer = Guid.Empty;
-                uint size = (uint)Marshal.SizeOf<Guid>();
+                uint size = GuidSize;
 
                 uint err = PowerNative.PowerEnumerate(
                     IntPtr.Zero, schemePtr, subPtr,
@@ -287,18 +290,19 @@ namespace PowerSettingsExplorer.Services
             // O(1) 直接拿到系统记录的最小/最大值
             (uint min, uint max) = GetValueRange(sub, set);
 
+            // 先探测项数，避免在项数为 0 时做多余的读取
+            uint probed = ProbePossibleValueCount(sub, set, POSSIBLE_VALUES_LIMIT + 1u);
+            if (probed == 0)
+            {
+                return (min, max, min, max);
+            }
+
             // 第一项：只读索引 0（单点，不遍历）
             PossibleValue? first = ReadPossibleValueAt(sub, set, 0);
             uint firstValue = first?.Value ?? min;
 
-            // 只数到阈值+1，判断是否超限
-            uint probed = ProbePossibleValueCount(sub, set, POSSIBLE_VALUES_LIMIT + 1u);
             uint lastValue;
-            if (probed == 0)
-            {
-                lastValue = firstValue;
-            }
-            else if (probed > POSSIBLE_VALUES_LIMIT)
+            if (probed > POSSIBLE_VALUES_LIMIT)
             {
                 // 列表过大：不去取真实末索引，直接以最大值充当末项
                 lastValue = max;
@@ -488,7 +492,7 @@ namespace PowerSettingsExplorer.Services
                 throw new InvalidOperationException($"写入 DC 值失败，错误码 {err}");
         }
 
-        // 【新增】默认值读取
+        // 默认值读取
 
         /// <summary>
         /// 读取指定设置在交流电（AC）下的默认值索引。
@@ -523,6 +527,9 @@ namespace PowerSettingsExplorer.Services
             var sb = new StringBuilder();
             try
             {
+                // 只解析一次可能值列表，供所有方案复用，避免每个方案都重复枚举
+                var possibleValues = GetPossibleValues(subGroupGuid, settingGuid);
+
                 foreach (Guid scheme in EnumerateSchemes())
                 {
                     string schemeName = GetSchemeFriendlyName(scheme);
@@ -532,13 +539,13 @@ namespace PowerSettingsExplorer.Services
                     try
                     {
                         uint ac = ReadDefaultACValueIndex(scheme, subGroupGuid, settingGuid);
-                        acText = ResolveValueName(subGroupGuid, settingGuid, ac);
+                        acText = ResolveValueName(possibleValues, ac);
                     }
                     catch { }
                     try
                     {
                         uint dc = ReadDefaultDCValueIndex(scheme, subGroupGuid, settingGuid);
-                        dcText = ResolveValueName(subGroupGuid, settingGuid, dc);
+                        dcText = ResolveValueName(possibleValues, dc);
                     }
                     catch { }
 
@@ -551,17 +558,12 @@ namespace PowerSettingsExplorer.Services
         }
 
         /// <summary>
-        /// 将数值解析为友好的名称（在可能值列表中查找）。
+        /// 将数值解析为友好的名称（在已获取的可能值列表中查找）。
         /// </summary>
-        private static string ResolveValueName(Guid subGroupGuid, Guid settingGuid, uint value)
+        private static string ResolveValueName(ObservableCollection<PossibleValue> possibleValues, uint value)
         {
-            try
-            {
-                var list = GetPossibleValues(subGroupGuid, settingGuid);
-                foreach (var pv in list)
-                    if (pv.Value == value) return pv.FriendlyName;
-            }
-            catch { }
+            foreach (var pv in possibleValues)
+                if (pv.Value == value) return pv.FriendlyName;
             return value.ToString();
         }
 
