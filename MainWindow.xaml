@@ -491,7 +491,7 @@
                         </StackPanel>
                     </Border>
 
-                    <!-- 设置列表 -->
+                    <!-- 设置列表（全局上下导航） -->
                     <ListBox x:Name="GroupsList" Margin="12" Background="Transparent" BorderThickness="0" Focusable="True"
                              ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Auto"
                              ItemContainerStyle="{StaticResource SettingListBoxItem}"
