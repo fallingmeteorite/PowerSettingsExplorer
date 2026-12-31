@@ -751,14 +751,30 @@ namespace PowerSettingsExplorer
             {
                 if (isDiscrete)
                 {
-                    PopulateDiscreteCombo(AcCombo, _currentSetting, displayAc);
-                    PopulateDiscreteCombo(DcCombo, _currentSetting, displayDc);
+                    bool acMissing = PopulateDiscreteCombo(AcCombo, _currentSetting, displayAc);
+                    bool dcMissing = PopulateDiscreteCombo(DcCombo, _currentSetting, displayDc);
 
-                    // 下拉框已保证包含当前实际值
-                    AcRangeHint.Text = BuildDiscreteActualHint(_currentSetting, displayAc, AcCombo);
-                    DcRangeHint.Text = BuildDiscreteActualHint(_currentSetting, displayDc, DcCombo);
-                    AcRangeHint.Visibility = Visibility.Visible;
-                    DcRangeHint.Visibility = Visibility.Visible;
+                    // 正常情况：不显示任何 hint
+                    // 只有当前值不在 PossibleValues 里时才显示警告
+                    if (acMissing)
+                    {
+                        AcRangeHint.Text = BuildDiscreteMissingHint(displayAc);
+                        AcRangeHint.Visibility = Visibility.Visible;
+                    }
+                    else
+                    {
+                        AcRangeHint.Visibility = Visibility.Collapsed;
+                    }
+
+                    if (dcMissing)
+                    {
+                        DcRangeHint.Text = BuildDiscreteMissingHint(displayDc);
+                        DcRangeHint.Visibility = Visibility.Visible;
+                    }
+                    else
+                    {
+                        DcRangeHint.Visibility = Visibility.Collapsed;
+                    }
                 }
                 else if (isRange)
                 {
@@ -788,45 +804,65 @@ namespace PowerSettingsExplorer
         }
 
         /// <summary>
-        /// 离散值的“当前实际值”提示：
-        /// 下拉框已保证包含当前实际值（缺失时会自动补入），这里不再给出警告。
+        /// 仅当当前值不在 PossibleValues 中时使用的警告文案。
         /// </summary>
-        private static string BuildDiscreteActualHint(PowerSetting setting, uint current, ComboBox combo)
+        private static string BuildDiscreteMissingHint(uint current)
         {
-            return $"当前实际值：{current} 该值读写异常请注意!";
+            return $"⚠ 当前实际值：{current}（不在标准可能值列表中，可能是元数据缺失或自定义值）";
         }
 
         /// <summary>
-        /// 填充离散值下拉框：
-        /// - 每次按 setting.PossibleValues 重建，避免复用旧 Items 导致失步
-        /// - 当前实际值不在 PossibleValues 中时，自动补一个条目并选中，
-        ///   确保下拉框永远包含当前值（避免"未包含此值"提示）
+        /// 安全地从 Tag 取出 uint：Tag 的运行时类型可能是 int/uint/short 等。
         /// </summary>
-        private static void PopulateDiscreteCombo(ComboBox combo, PowerSetting setting, uint current)
+        private static bool TryGetTagValue(object? tag, out uint value)
+        {
+            value = 0;
+            if (tag == null) return false;
+            if (tag is uint u) { value = u; return true; }
+            try
+            {
+                value = Convert.ToUInt32(tag);
+                return true;
+            }
+            catch { return false; }
+        }
+
+        /// <summary>
+        /// 填充离散值下拉框。
+        /// 返回 true 表示当前值不在 PossibleValues 中，已补入"当前实际值"条目（需要警告）。
+        /// 返回 false 表示正常匹配到 PossibleValues 的条目（不需要提示）。
+        /// </summary>
+        private static bool PopulateDiscreteCombo(ComboBox combo, PowerSetting setting, uint current)
         {
             combo.Items.Clear();
             foreach (var pv in setting.PossibleValues)
             {
+                uint val;
+                try { val = Convert.ToUInt32(pv.Value); }
+                catch { continue; }
+
                 combo.Items.Add(new ComboBoxItem
                 {
-                    Content = $"{pv.FriendlyName}  ({pv.Value})",
-                    Tag = pv.Value
+                    Content = $"{pv.FriendlyName}  ({val})",
+                    Tag = val
                 });
             }
 
             ComboBoxItem? target = null;
             foreach (ComboBoxItem item in combo.Items)
             {
-                if (item.Tag is uint v && v == current)
+                if (TryGetTagValue(item.Tag, out uint v) && v == current)
                 {
                     target = item;
                     break;
                 }
             }
 
-            // 当前实际值不在标准可能值列表中：补一个条目，确保下拉框包含它
+            bool missing = false;
             if (target == null)
             {
+                // 当前值不在标准可能值列表中：补一个条目兜底
+                missing = true;
                 target = new ComboBoxItem
                 {
                     Content = $"当前实际值  ({current})",
@@ -837,6 +873,7 @@ namespace PowerSettingsExplorer
 
             combo.SelectedItem = target;
             combo.ToolTip = null;
+            return missing;
         }
 
         private void SetupRange(TextBox box, PowerSetting setting, uint current)
@@ -1128,7 +1165,9 @@ namespace PowerSettingsExplorer
 
         private static uint GetSelectedTag(ComboBox combo)
         {
-            return combo.SelectedItem is ComboBoxItem item && item.Tag is uint v ? v : 0u;
+            if (combo.SelectedItem is ComboBoxItem item && TryGetTagValue(item.Tag, out uint v))
+                return v;
+            return 0u;
         }
 
         private static uint ParseRangeValue(TextBox box, PowerSetting setting, uint fallback)
