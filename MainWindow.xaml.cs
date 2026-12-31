@@ -33,6 +33,9 @@ namespace PowerSettingsExplorer
 
         private bool _isAdminCached;
 
+        // 程序化填充控件时置位，屏蔽误判为“用户修改”
+        private bool _suppressValueChange;
+
         // 全局待修改集合
         private readonly Dictionary<Guid, (uint Ac, uint Dc)> _pendingChanges = new();
 
@@ -423,6 +426,47 @@ namespace PowerSettingsExplorer
             }
         }
 
+        /// <summary>
+        /// 自定义上下方向键导航：
+        /// - 阻止 ListBox 默认键盘导航（它会跳到第一个/跳过组标题）
+        /// - 手动跳过组标题，到头/到底保持不动
+        /// </summary>
+        private void GroupsList_PreviewKeyDown(object sender, KeyEventArgs e)
+        {
+            if (e.Key != Key.Up && e.Key != Key.Down)
+                return;
+
+            e.Handled = true;
+
+            var rows = GroupsList.ItemsSource as IList<SettingRow>;
+            if (rows == null || rows.Count == 0)
+                return;
+
+            int currentIndex = -1;
+            if (GroupsList.SelectedItem is SettingRow current)
+                currentIndex = rows.IndexOf(current);
+
+            int step = e.Key == Key.Down ? 1 : -1;
+            int nextIndex = currentIndex;
+
+            for (int i = currentIndex + step;
+                 i >= 0 && i < rows.Count;
+                 i += step)
+            {
+                if (rows[i].IsSetting)
+                {
+                    nextIndex = i;
+                    break;
+                }
+            }
+
+            if (nextIndex == currentIndex || nextIndex < 0 || nextIndex >= rows.Count)
+                return;
+
+            GroupsList.SelectedIndex = nextIndex;
+            GroupsList.ScrollIntoView(rows[nextIndex]);
+        }
+
         private void ResetDetailPanel()
         {
             _currentSetting = null;
@@ -500,7 +544,7 @@ namespace PowerSettingsExplorer
             public string Title { get; set; } = "";
             public string SubGroupName { get; set; } = "";
             public bool IsHidden { get; set; }
-            public bool IsModified { get; set; } // 修改状态标记
+            public bool IsModified { get; set; }
             public PowerSetting? Setting { get; set; }
         }
 
@@ -571,6 +615,7 @@ namespace PowerSettingsExplorer
                         schemeGuid, setting.SubGroupGuid, setting.Guid);
                 }
                 catch { }
+
                 try
                 {
                     var possible = PowerManager.GetPossibleValues(
@@ -580,21 +625,26 @@ namespace PowerSettingsExplorer
                         setting.PossibleValues.Add(pv);
                 }
                 catch { }
-                try
+
+                // 修复：只在 PossibleValues 为空时才考虑范围模式，
+                // 避免 boundaryOnly 判断把已有的离散值列表误清空
+                if (setting.PossibleValues.Count == 0)
                 {
-                    var (rmin, rmax) = PowerManager.GetValueRange(
-                        setting.SubGroupGuid, setting.Guid);
-                    bool boundaryOnly = setting.PossibleValues.Count <= 2;
-                    if (rmax > rmin && boundaryOnly)
+                    try
                     {
-                        setting.MinValue = rmin;
-                        setting.MaxValue = rmax;
-                        setting.Units = PowerManager.GetValueUnits(
+                        var (rmin, rmax) = PowerManager.GetValueRange(
                             setting.SubGroupGuid, setting.Guid);
-                        setting.PossibleValues.Clear();
+                        if (rmax > rmin)
+                        {
+                            setting.MinValue = rmin;
+                            setting.MaxValue = rmax;
+                            setting.Units = PowerManager.GetValueUnits(
+                                setting.SubGroupGuid, setting.Guid);
+                        }
                     }
+                    catch { }
                 }
-                catch { }
+
                 try
                 {
                     setting.AcValue = PowerManager.ReadACValueIndex(
@@ -688,7 +738,6 @@ namespace PowerSettingsExplorer
             DcRangePanel.Visibility = isRange ? Visibility.Visible : Visibility.Collapsed;
             DcNoValuesText.Visibility = isNone ? Visibility.Visible : Visibility.Collapsed;
 
-            // 优先使用待修改值
             uint displayAc = _currentSetting.AcValue;
             uint displayDc = _currentSetting.DcValue;
             if (_pendingChanges.TryGetValue(_currentSetting.Guid, out var pending))
@@ -697,66 +746,64 @@ namespace PowerSettingsExplorer
                 displayDc = pending.Dc;
             }
 
-            if (isDiscrete)
+            _suppressValueChange = true;
+            try
             {
-                PopulateDiscreteCombo(AcCombo, _currentSetting, displayAc);
-                PopulateDiscreteCombo(DcCombo, _currentSetting, displayDc);
-                AcRangeHint.Visibility = Visibility.Collapsed;
-                DcRangeHint.Visibility = Visibility.Collapsed;
-            }
-            else if (isRange)
-            {
-                SetupRange(AcRangeBox, _currentSetting, displayAc);
-                SetupRange(DcRangeBox, _currentSetting, displayDc);
+                if (isDiscrete)
+                {
+                    PopulateDiscreteCombo(AcCombo, _currentSetting, displayAc);
+                    PopulateDiscreteCombo(DcCombo, _currentSetting, displayDc);
 
-                uint step = 0;
-                try { step = ReadValueStep(_currentSetting.SubGroupGuid, _currentSetting.Guid); } catch { }
-                _currentRangeStep = step;
+                    // 下拉框已保证包含当前实际值
+                    AcRangeHint.Text = BuildDiscreteActualHint(_currentSetting, displayAc, AcCombo);
+                    DcRangeHint.Text = BuildDiscreteActualHint(_currentSetting, displayDc, DcCombo);
+                    AcRangeHint.Visibility = Visibility.Visible;
+                    DcRangeHint.Visibility = Visibility.Visible;
+                }
+                else if (isRange)
+                {
+                    SetupRange(AcRangeBox, _currentSetting, displayAc);
+                    SetupRange(DcRangeBox, _currentSetting, displayDc);
 
-                string hint = BuildRangeHint(_currentSetting, step);
-                AcRangeHint.Text = hint;
-                DcRangeHint.Text = hint;
-                AcRangeHint.Visibility = Visibility.Visible;
-                DcRangeHint.Visibility = Visibility.Visible;
+                    uint step = 0;
+                    try { step = ReadValueStep(_currentSetting.SubGroupGuid, _currentSetting.Guid); } catch { }
+                    _currentRangeStep = step;
+
+                    string hint = BuildRangeHint(_currentSetting, step);
+                    AcRangeHint.Text = hint;
+                    DcRangeHint.Text = hint;
+                    AcRangeHint.Visibility = Visibility.Visible;
+                    DcRangeHint.Visibility = Visibility.Visible;
+                }
+                else
+                {
+                    AcRangeHint.Visibility = Visibility.Collapsed;
+                    DcRangeHint.Visibility = Visibility.Collapsed;
+                }
             }
-            else
+            finally
             {
-                AcRangeHint.Visibility = Visibility.Collapsed;
-                DcRangeHint.Visibility = Visibility.Collapsed;
+                _suppressValueChange = false;
             }
         }
 
+        /// <summary>
+        /// 离散值的“当前实际值”提示：
+        /// 下拉框已保证包含当前实际值（缺失时会自动补入），这里不再给出警告。
+        /// </summary>
+        private static string BuildDiscreteActualHint(PowerSetting setting, uint current, ComboBox combo)
+        {
+            return $"当前实际值：{current} 该值读写异常请注意!";
+        }
+
+        /// <summary>
+        /// 填充离散值下拉框：
+        /// - 每次按 setting.PossibleValues 重建，避免复用旧 Items 导致失步
+        /// - 当前实际值不在 PossibleValues 中时，自动补一个条目并选中，
+        ///   确保下拉框永远包含当前值（避免"未包含此值"提示）
+        /// </summary>
         private static void PopulateDiscreteCombo(ComboBox combo, PowerSetting setting, uint current)
         {
-            if (combo.Items.Count == setting.PossibleValues.Count && combo.Items.Count > 0)
-            {
-                bool same = true;
-                for (int i = 0; i < setting.PossibleValues.Count; i++)
-                {
-                    if (combo.Items[i] is not ComboBoxItem ci
-                        || ci.Tag is not uint tag
-                        || tag != setting.PossibleValues[i].Value)
-                    {
-                        same = false;
-                        break;
-                    }
-                }
-                if (same)
-                {
-                    foreach (ComboBoxItem item in combo.Items)
-                    {
-                        if (item.Tag is uint v && v == current)
-                        {
-                            combo.SelectedItem = item;
-                            return;
-                        }
-                    }
-                    if (combo.SelectedIndex < 0 && combo.Items.Count > 0)
-                        combo.SelectedIndex = 0;
-                    return;
-                }
-            }
-
             combo.Items.Clear();
             foreach (var pv in setting.PossibleValues)
             {
@@ -767,24 +814,36 @@ namespace PowerSettingsExplorer
                 });
             }
 
+            ComboBoxItem? target = null;
             foreach (ComboBoxItem item in combo.Items)
             {
                 if (item.Tag is uint v && v == current)
                 {
-                    combo.SelectedItem = item;
-                    return;
+                    target = item;
+                    break;
                 }
             }
-            combo.SelectedIndex = 0;
+
+            // 当前实际值不在标准可能值列表中：补一个条目，确保下拉框包含它
+            if (target == null)
+            {
+                target = new ComboBoxItem
+                {
+                    Content = $"当前实际值  ({current})",
+                    Tag = current
+                };
+                combo.Items.Add(target);
+            }
+
+            combo.SelectedItem = target;
+            combo.ToolTip = null;
         }
 
         private void SetupRange(TextBox box, PowerSetting setting, uint current)
         {
-            uint lo = setting.MinValue, hi = setting.MaxValue;
-            uint clamped = hi < lo
-                ? current
-                : (current < lo ? lo : (current > hi ? hi : current));
-            box.Text = clamped.ToString();
+            // 不静默钳制显示值：超出范围时保留原值显示，
+            // 由 ClampRangeInput 在用户失焦/回车时处理
+            box.Text = current.ToString();
         }
 
         private static string BuildRangeHint(PowerSetting setting, uint step)
@@ -844,6 +903,7 @@ namespace PowerSettingsExplorer
 
         private void RangeBox_LostFocus(object sender, RoutedEventArgs e)
         {
+            if (_suppressValueChange) return;
             if (sender is not TextBox box) return;
             ClampRangeInput(box);
             CheckCurrentSettingModified();
@@ -852,6 +912,7 @@ namespace PowerSettingsExplorer
         private void RangeBox_KeyDown(object sender, KeyEventArgs e)
         {
             if (e.Key != System.Windows.Input.Key.Enter) return;
+            if (_suppressValueChange) return;
             if (sender is not TextBox box) return;
             ClampRangeInput(box);
             CheckCurrentSettingModified();
@@ -881,6 +942,7 @@ namespace PowerSettingsExplorer
 
         private void ValueControl_Changed(object sender, SelectionChangedEventArgs e)
         {
+            if (_suppressValueChange) return;
             CheckCurrentSettingModified();
         }
 
@@ -890,6 +952,7 @@ namespace PowerSettingsExplorer
         private void CheckCurrentSettingModified()
         {
             if (_currentSetting == null || !_currentSetting.IsDetailLoaded) return;
+            if (_suppressValueChange) return;
 
             uint uiAc = ReadAcValue();
             uint uiDc = ReadDcValue();
@@ -902,12 +965,9 @@ namespace PowerSettingsExplorer
                 _pendingChanges.Remove(_currentSetting.Guid);
 
             UpdateModifiedVisual();
-            RefreshListRows(); // 刷新左侧列表，更新修改标记
+            RefreshListRows();
         }
 
-        /// <summary>
-        /// 更新右侧详情输入框的修改状态样式
-        /// </summary>
         private void UpdateModifiedVisual()
         {
             if (_currentSetting == null) return;
@@ -932,7 +992,6 @@ namespace PowerSettingsExplorer
             }
         }
 
-        // 应用所有修改
         private async void ApplyAllBtn_Click(object sender, RoutedEventArgs e)
         {
             if (_pendingChanges.Count == 0)
@@ -984,13 +1043,17 @@ namespace PowerSettingsExplorer
                             PowerManager.WriteACValueIndex(_activeSchemeGuid, subGuid, settingGuid, ac);
                             PowerManager.WriteDCValueIndex(_activeSchemeGuid, subGuid, settingGuid, dc);
 
-                            // 更新内存原值
+                            // 以系统回读值为准
+                            uint readAc = ac, readDc = dc;
+                            try { readAc = PowerManager.ReadACValueIndex(_activeSchemeGuid, subGuid, settingGuid); } catch { }
+                            try { readDc = PowerManager.ReadDCValueIndex(_activeSchemeGuid, subGuid, settingGuid); } catch { }
+
                             foreach (var row in _allRows)
                             {
                                 if (row.IsSetting && row.Setting?.Guid == settingGuid)
                                 {
-                                    row.Setting.AcValue = ac;
-                                    row.Setting.DcValue = dc;
+                                    row.Setting.AcValue = readAc;
+                                    row.Setting.DcValue = readDc;
                                     break;
                                 }
                             }
@@ -1002,10 +1065,15 @@ namespace PowerSettingsExplorer
                     PowerNative.PowerSetActiveScheme(IntPtr.Zero, ref scheme);
                 });
 
-                // 清空所有修改标记
                 _pendingChanges.Clear();
+
+                if (_currentSetting != null)
+                {
+                    UpdateValueControls();
+                }
+
                 UpdateModifiedVisual();
-                RefreshListRows(); // 刷新左侧列表
+                RefreshListRows();
 
                 StyledMessageBox.Show(this,
                     "所有修改已应用完成。", "完成",
@@ -1032,7 +1100,7 @@ namespace PowerSettingsExplorer
                 _pendingChanges.Remove(_currentSetting.Guid);
                 UpdateValueControls();
                 UpdateModifiedVisual();
-                RefreshListRows(); // 同步左侧列表
+                RefreshListRows();
             }
             catch (Exception ex)
             {
@@ -1118,9 +1186,6 @@ namespace PowerSettingsExplorer
 
         private bool IsPinned(Guid g) => _favorites.Contains(g.ToString("B"));
 
-        /// <summary>
-        /// 刷新左侧列表，同步设置修改状态
-        /// </summary>
         private void RefreshListRows()
         {
             if (_allRows == null || _allRows.Count == 0) { GroupsList.ItemsSource = _allRows; return; }
@@ -1146,7 +1211,6 @@ namespace PowerSettingsExplorer
             }
             else
             {
-                // 收藏分组
                 var favRows = new List<SettingRow>();
                 foreach (var r in _allRows)
                     if (r.IsSetting && r.Setting != null && IsPinned(r.Setting.Guid))
@@ -1161,7 +1225,6 @@ namespace PowerSettingsExplorer
                     visible.AddRange(favRows);
                 }
 
-                // 各分组
                 int i = 0;
                 while (i < _allRows.Count)
                 {
@@ -1296,8 +1359,16 @@ namespace PowerSettingsExplorer
 
                 PowerNative.PowerSetActiveScheme(IntPtr.Zero, ref scheme);
 
-                if (okAc) _currentSetting.AcValue = dAc;
-                if (okDc) _currentSetting.DcValue = dDc;
+                if (okAc)
+                {
+                    try { _currentSetting.AcValue = PowerManager.ReadACValueIndex(scheme, sub, set); }
+                    catch { _currentSetting.AcValue = dAc; }
+                }
+                if (okDc)
+                {
+                    try { _currentSetting.DcValue = PowerManager.ReadDCValueIndex(scheme, sub, set); }
+                    catch { _currentSetting.DcValue = dDc; }
+                }
 
                 _pendingChanges.Remove(_currentSetting.Guid);
                 UpdateValueControls();

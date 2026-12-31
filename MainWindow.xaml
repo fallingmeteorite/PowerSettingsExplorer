@@ -495,7 +495,8 @@
                     <ListBox x:Name="GroupsList" Margin="12" Background="Transparent" BorderThickness="0" Focusable="True"
                              ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Auto"
                              ItemContainerStyle="{StaticResource SettingListBoxItem}"
-                             SelectionChanged="GroupsList_SelectionChanged">
+                             SelectionChanged="GroupsList_SelectionChanged"
+                             PreviewKeyDown="GroupsList_PreviewKeyDown">
                         <ListBox.ItemTemplate>
                             <DataTemplate>
                                 <Grid>
